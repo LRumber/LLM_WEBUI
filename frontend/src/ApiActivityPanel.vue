@@ -24,7 +24,7 @@ interface CallLog {
   inputTokens: number; outputTokens: number; estimated: boolean; durationMs: number; createdAt: string
 }
 const props = withDefaults(defineProps<{ mode: 'user' | 'admin'; initialTab?: Tab }>(), { initialTab: 'requests' })
-const emit = defineEmits<{ 'update:tab': [tab: 'requests' | 'logs'] }>()
+const emit = defineEmits<{ 'update:tab': [tab: 'requests' | 'logs']; reviewed: [] }>()
 const admin = computed(() => props.mode === 'admin')
 const prefix = computed(() => admin.value ? '/api/admin/api' : '/api/developer')
 const tab = ref<Tab>(props.initialTab)
@@ -128,7 +128,7 @@ async function saveReview() {
     await request(`${prefix.value}/credit-requests/${encodeURIComponent(review.value.id)}/review`, {
       approved: decision.approved, approvedTokens: decision.approved && review.value.type === 'tokens' ? decision.approvedTokens : 0, note: decision.note.trim(),
     })
-    review.value = null; await load()
+    review.value = null; emit('reviewed'); await load()
   } catch (e) { mutationError.value = e instanceof Error ? e.message : '审批失败' }
   finally { saving.value = false }
 }

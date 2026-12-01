@@ -3,6 +3,7 @@ import { ref, onMounted } from 'vue'
 import { MessageSquare } from 'lucide-vue-next'
 import { ElButton, ElDialog, ElInput, ElAlert, ElTable, ElTableColumn, ElPagination } from 'element-plus'
 const props = defineProps<{ admin?: boolean }>()
+const emit = defineEmits<{ read: [] }>()
 const open = ref(false)
 const content = ref('')
 const busy = ref(false)
@@ -11,14 +12,27 @@ const success = ref('')
 const items = ref<any[]>([])
 const page = ref(1)
 const total = ref(0)
+let loadGeneration = 0
 async function load() {
+  const generation = ++loadGeneration
+  const selectedPage = page.value
   busy.value = true; error.value = ''
   try {
-    const response = await fetch(`/api/admin/feedback?page=${page.value - 1}`)
+    const response = await fetch(`/api/admin/feedback?page=${selectedPage - 1}`)
     if (!response.ok) throw new Error('加载反馈失败，请确认管理员登录状态后重试。')
-    const result = await response.json(); items.value = result.items; total.value = result.total
-  } catch (e) { error.value = (e as Error).message }
-  finally { busy.value = false }
+    const result = await response.json()
+    if (generation !== loadGeneration || selectedPage !== page.value) return
+    items.value = result.items; total.value = result.total
+    if (items.value.length) {
+      const ids = items.value.map(item => item.id)
+      const marked = await fetch('/api/admin/notifications/feedback/read', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }),
+      })
+      if (marked.ok) emit('read')
+      else error.value = '反馈已加载，但未能更新已读状态。'
+    }
+  } catch (e) { if (generation === loadGeneration) error.value = (e as Error).message }
+  finally { if (generation === loadGeneration) busy.value = false }
 }
 async function send() {
   if (busy.value || !content.value.trim()) return

@@ -2,7 +2,7 @@
 import ApiActivityPanel from './ApiActivityPanel.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
 import TeamAdministratorRequests from './TeamAdministratorRequests.vue'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Activity,
   Bot,
@@ -223,6 +223,26 @@ const loading = ref(true)
 const loadError = ref(false)
 const sessionChecked = ref(false)
 const currentAdmin = ref<AdminPrincipal | null>(null)
+const notificationCounts = ref({ pendingCredits: 0, unreadFeedback: 0 })
+let notificationRequest = 0
+async function loadNotifications() {
+  if (!currentAdmin.value || document.hidden) return
+  const request = ++notificationRequest
+  try {
+    const response = await fetch('/api/admin/notifications')
+    if (!response.ok) return
+    const counts = await response.json()
+    if (currentAdmin.value && request === notificationRequest) notificationCounts.value = counts
+  } catch {
+    // Leave the last known counts in place on transient network failures.
+  }
+}
+watch(currentAdmin, () => {
+  notificationRequest++
+  notificationCounts.value = { pendingCredits: 0, unreadFeedback: 0 }
+  void loadNotifications()
+})
+let notificationTimer: number | undefined
 const loginUsername = ref('')
 const loginPassword = ref('')
 const loginError = ref('')
@@ -896,11 +916,16 @@ const saveSystemTemplate = async () => {
 const adminActivityEvents = ['click', 'keydown', 'mousemove', 'scroll', 'touchstart'] as const
 
 onMounted(() => {
+  notificationTimer = window.setInterval(loadNotifications, 60_000)
+  document.addEventListener('visibilitychange', loadNotifications)
   adminActivityEvents.forEach((event) => window.addEventListener(event, handleAdminActivity, { passive: true }))
   void checkSession()
 })
 
 onUnmounted(() => {
+  notificationRequest++
+  window.clearInterval(notificationTimer)
+  document.removeEventListener('visibilitychange', loadNotifications)
   adminActivityEvents.forEach((event) => window.removeEventListener(event, handleAdminActivity))
   clearAdminIdleTimer()
 })
@@ -935,10 +960,10 @@ onUnmounted(() => {
         <a :class="{ active: adminPage === 'users' }" href="/admin/users"><Users :size="18" />用户管理</a>
         <a :class="{ active: adminPage === 'usage' }" href="/admin/usage"><Activity :size="18" />用量统计</a>
         <a :class="{ active: adminPage === 'models' }" href="/admin/models"><Bot :size="18" />模型管理</a>
-        <a :class="{ active: adminPage === 'api' }" href="/admin/api"><Zap :size="18" />API 管理</a>
+        <a :class="{ active: adminPage === 'api' }" href="/admin/api"><Zap :size="18" />API 管理<small v-if="notificationCounts.pendingCredits" class="admin-nav-badge" :title="`${notificationCounts.pendingCredits} 条待审批额度申请`">{{ notificationCounts.pendingCredits > 99 ? '99+' : notificationCounts.pendingCredits }}</small></a>
         <a :class="{ active: adminPage === 'prompts' }" href="/admin/prompts"><MessageSquare :size="18" />提示词模板</a>
         <a :class="{ active: adminPage === 'announcements' }" href="/admin/announcements"><MessageSquare :size="18" />公告管理</a>
-        <a :class="{ active: adminPage === 'feedback' }" href="/admin/feedback"><MessageSquare :size="18" />意见反馈</a>
+        <a :class="{ active: adminPage === 'feedback' }" href="/admin/feedback"><MessageSquare :size="18" />意见反馈<small v-if="notificationCounts.unreadFeedback" class="admin-nav-badge" :title="`${notificationCounts.unreadFeedback} 条未读反馈`">{{ notificationCounts.unreadFeedback > 99 ? '99+' : notificationCounts.unreadFeedback }}</small></a>
         <a :class="{ active: adminPage === 'settings' }" href="/admin/settings"><Settings :size="18" />系统设置</a>
       </nav>
       <div class="admin-sidebar-footer">
@@ -1044,7 +1069,7 @@ onUnmounted(() => {
         </div>
         <p v-if="apiManagementError" class="api-admin-notice">{{ apiManagementError }}</p>
 
-        <ApiActivityPanel mode="admin" initial-tab="management">
+        <ApiActivityPanel mode="admin" initial-tab="management" @reviewed="loadNotifications">
         <template #management>
         <div class="api-admin-section">
           <div class="panel-heading slim"><div><h2>开放模型</h2><p>API 中转站可调用模型独立控制，不受前台对话展示开关影响</p></div></div>
@@ -1089,7 +1114,7 @@ onUnmounted(() => {
         </ApiActivityPanel>
       </section>
 
-        <FeedbackPanel v-if="adminPage === 'feedback'" admin />
+        <FeedbackPanel v-if="adminPage === 'feedback'" admin @read="loadNotifications" />
         <section v-if="adminPage === 'prompts'" class="admin-panel prompt-admin-panel">
         <div class="panel-heading"><div><h2>系统提示词模板</h2><p>所有用户可选择，只有后台管理员可以修改</p></div><button class="panel-action" type="button" @click="editSystemTemplate()">新增模板</button></div>
         <div class="prompt-admin-layout">
@@ -1392,6 +1417,7 @@ onUnmounted(() => {
 .admin-sidebar nav a, .admin-sidebar nav span, .back-workspace { min-height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 11px; color: #aebcb7; border-radius: 7px; text-decoration: none; font-size: 13px; }
 .admin-sidebar nav a:hover, .admin-sidebar nav a.active { color: #fff; background: #263832; }.admin-sidebar nav a.active { font-weight: 600; }
 .admin-sidebar nav .disabled { opacity: .48; }.admin-sidebar nav small { margin-left: auto; font-size: 9px; }
+.admin-sidebar nav .admin-nav-badge { display: inline-grid; place-items: center; min-width: 18px; min-height: 18px; padding: 0 4px; border-radius: 9px; background: #c6353e; color: #fff; font-size: 11px; line-height: 1; font-weight: 600; }
 .admin-sidebar-footer { display: flex; align-items: center; justify-content: space-between; margin-top: auto; padding: 13px 10px; border-top: 1px solid rgba(255,255,255,.09); }.admin-sidebar-footer strong, .admin-sidebar-footer span { display: block; }.admin-sidebar-footer strong { color: #e7eeeb; font-size: 11px; }.admin-sidebar-footer span { margin-top: 3px; color: #82958e; font-size: 9px; }.admin-sidebar-footer button { width: 29px; height: 29px; display: grid; place-items: center; color: #aebcb7; background: transparent; border: 0; border-radius: 6px; }.admin-sidebar-footer button:hover { color: #fff; background: #2a3c36; }
 .back-workspace { border-top: 1px solid rgba(255,255,255,.09); border-radius: 0; }.back-workspace:hover { color: #fff; }
 .admin-content { min-width: 0; width: 100%; height: 100vh; overflow-y: auto; padding: 30px 34px 45px; }

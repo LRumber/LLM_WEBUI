@@ -21,3 +21,19 @@ test('administrator feedback list loads its protected endpoint and shows errors'
   t.after(app.unmount)
   assert.match(findAll(app.root,'ElAlert')[0].props.title, /管理员/)
 })
+
+test('successful feedback load marks only the displayed IDs as read', async t => {
+  const calls = []
+  let updates = 0
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, init?.body && JSON.parse(init.body)])
+    return { ok: true, json: async () => ({ items: [{ id: 'visible', content: 'Test' }], total: 21 }) }
+  })
+  const app = await mount('../../src/FeedbackPanel.vue', { admin: true, onRead: () => { updates++ } })
+  t.after(app.unmount)
+  assert.deepEqual(calls, [
+    ['/api/admin/feedback?page=0', undefined],
+    ['/api/admin/notifications/feedback/read', { ids: ['visible'] }],
+  ])
+  assert.equal(updates, 1)
+})

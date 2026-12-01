@@ -2,10 +2,14 @@ package com.lmplatform.api.repository;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.lmplatform.admin.model.AdminPrincipal;
+import com.lmplatform.admin.web.AdminNotificationController;
+import com.lmplatform.admin.web.AdminSession;
 import com.lmplatform.api.service.ApiCallTrace;
 import com.lmplatform.api.service.ApiFailure;
 import com.lmplatform.api.service.ApiGatewayException;
 import java.util.UUID;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -16,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @EnabledIfEnvironmentVariable(named = "CREDIT_TEST_DB_URL", matches = ".+")
@@ -46,7 +51,8 @@ class ApiActivityRepositoryIntegrationTest {
                 new ClassPathResource("db/migration/V28__api_unlimited_quota.sql"),
                 new ClassPathResource("db/migration/V29__api_credit_reservations.sql"),
                 new ClassPathResource("db/migration/V30__api_credit_requests_and_call_logs.sql"),
-                new ClassPathResource("db/migration/V31__user_feedback.sql")
+                new ClassPathResource("db/migration/V31__user_feedback.sql"),
+                new ClassPathResource("db/migration/R__admin_feedback_reads.sql")
         ).execute(ds);
         jdbc.update("INSERT INTO app_user(id,display_name,user_number) VALUES (1,'Alice','001'),(2,'Bob','002')");
         credits = new ApiCreditRepository(jdbc);
@@ -64,6 +70,26 @@ class ApiActivityRepositoryIntegrationTest {
 
     UUID submit(long user, String type, long amount) {
         return transaction.execute(s -> requests.submit(user, type, amount, "test reason"));
+    }
+
+    @Test
+    void notificationsTrackPendingReviewsAndKeepFeedbackReadStatePerAdmin() {
+        var notifications = new AdminNotificationController(jdbc);
+        var first = new MockHttpSession();
+        var second = new MockHttpSession();
+        first.setAttribute(AdminSession.PRINCIPAL_KEY, new AdminPrincipal(1, "admin-one", "Admin one", "local"));
+        second.setAttribute(AdminSession.PRINCIPAL_KEY, new AdminPrincipal(2, "admin-two", "Admin two", "local"));
+        var feedback = UUID.randomUUID();
+        jdbc.update("INSERT INTO user_feedback(id,user_id,content) VALUES (?,?,?)", feedback, 1L, "first");
+        var request = submit(1, "tokens", 500);
+        assertThat(notifications.counts(first).getBody()).isEqualTo(new AdminNotificationController.Counts(1, 1));
+        var read = new AdminNotificationController.FeedbackRead(List.of(feedback));
+        notifications.markFeedbackRead(first, read);
+        notifications.markFeedbackRead(first, read);
+        jdbc.update("INSERT INTO user_feedback(id,user_id,content) VALUES (?,?,?)", UUID.randomUUID(), 1L, "later");
+        transaction.executeWithoutResult(s -> requests.review(request, false, 0, "not now", "admin"));
+        assertThat(notifications.counts(first).getBody()).isEqualTo(new AdminNotificationController.Counts(0, 1));
+        assertThat(notifications.counts(second).getBody()).isEqualTo(new AdminNotificationController.Counts(0, 2));
     }
 
     @Test

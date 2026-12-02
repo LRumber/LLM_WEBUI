@@ -442,9 +442,10 @@ public class ConversationRepository {
                 INSERT INTO conversation (
                     id, user_id, team_id, model_key, title, title_source, title_updated_at,
                     parent_conversation_id, branch_from_message_id,
-                    prompt_template_id, prompt_template_name
+                    prompt_template_id, prompt_template_name, report_mcp_id, report_experiment_code, report_experiment_name
                 ) SELECT ?, user_id, team_id, model_key, title || '（分支）', 'manual',
-                         CURRENT_TIMESTAMP, id, ?, prompt_template_id, prompt_template_name
+                         CURRENT_TIMESTAMP, id, ?, prompt_template_id, prompt_template_name,
+                         report_mcp_id, report_experiment_code, report_experiment_name
                   FROM conversation WHERE id = ?
                 """, branchId, messageId, conversationId);
         jdbc.update("""
@@ -732,10 +733,11 @@ public class ConversationRepository {
     }
 
     /** Returns the most recently active conversations for the sidebar. */
-    public List<ConversationSummary> listConversations(long userId) {
+    public List<ConversationSummary> listConversations(long userId, String workspace) {
         return jdbc.query("""
                 SELECT c.id, c.title, c.model_key, c.message_count, c.created_at, c.updated_at,
                        c.prompt_template_id, c.prompt_template_name,
+                       c.report_mcp_id, c.report_experiment_code, c.report_experiment_name,
                        COALESCE((
                            SELECT string_agg(ckb.knowledge_base_name, '、' ORDER BY ckb.position)
                            FROM conversation_knowledge_base ckb WHERE ckb.conversation_id = c.id
@@ -747,6 +749,7 @@ public class ConversationRepository {
                        ), '') AS preview
                 FROM conversation c
                 WHERE c.user_id = ? AND c.deleted_at IS NULL
+                  AND (CAST(? AS text) IS NULL OR (c.report_experiment_code IS NOT NULL) = (? = 'report'))
                 ORDER BY c.updated_at DESC
                 LIMIT 100
                 """, (rs, rowNum) -> new ConversationSummary(
@@ -759,8 +762,11 @@ public class ConversationRepository {
                 rs.getString("prompt_template_name"),
                 rs.getString("knowledge_base_names"),
                 rs.getObject("created_at", OffsetDateTime.class),
-                rs.getObject("updated_at", OffsetDateTime.class)
-        ), userId);
+                rs.getObject("updated_at", OffsetDateTime.class),
+                rs.getString("report_experiment_code") == null ? null : new ConversationSummary.ReportWorkspace(
+                        rs.getObject("report_mcp_id", UUID.class), rs.getString("report_experiment_code"),
+                        rs.getString("report_experiment_name"))
+        ), userId, workspace, workspace);
     }
 
     /** Returns ordered persisted messages after enforcing conversation ownership. */

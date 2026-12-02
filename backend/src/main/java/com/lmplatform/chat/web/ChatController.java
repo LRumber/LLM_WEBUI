@@ -17,6 +17,7 @@ import jakarta.validation.Valid;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -25,7 +26,9 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 /** HTTP API for model discovery, streaming chat, and conversation history management. */
@@ -67,9 +70,11 @@ public class ChatController {
 
     /** Lists conversations belonging to the current development user. */
     @GetMapping("/conversations")
-    public List<ConversationSummary> conversations() {
+    public List<ConversationSummary> conversations(@RequestParam(required = false) String workspace) {
+        if (workspace != null && !List.of("chat", "report").contains(workspace))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         long userId = repository.ensureDevelopmentUser();
-        return repository.listConversations(userId);
+        return repository.listConversations(userId, workspace);
     }
 
     /** Restores ordered messages for one owned conversation. */

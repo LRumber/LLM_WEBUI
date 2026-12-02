@@ -1,6 +1,7 @@
 package com.lmplatform.common.repository;
 
 import com.lmplatform.common.model.ModelDefaults;
+import com.lmplatform.common.model.ReportAgentModels;
 import com.lmplatform.common.model.DeploymentSettings;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -42,6 +43,17 @@ public class SystemSettingRepository {
         upsert(DEFAULT_SPEECH_MODEL, normalize(defaults.speechModel()),
                 "Default speech-to-text model key used by browser voice input.");
         return modelDefaults();
+    }
+
+    public ReportAgentModels reportAgentModels() {
+        return new ReportAgentModels(setting("report_agent_language_model"), setting("report_agent_vision_model"));
+    }
+
+    @Transactional
+    public ReportAgentModels saveReportAgentModels(ReportAgentModels models) {
+        upsert("report_agent_language_model", normalize(models.languageModel()), "Default language model for the report agent.");
+        upsert("report_agent_vision_model", normalize(models.visionModel()), "Optional model for report agent images.");
+        return reportAgentModels();
     }
 
     public DeploymentSettings deploymentSettings() {

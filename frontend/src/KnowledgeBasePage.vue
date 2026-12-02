@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElProgress, ElTag } from 'element-plus'
 import { defaultPlatformSettings, loadPlatformSettings, uploadPolicyError } from './platformSettings'
 import { ArrowLeft, BookOpen, FileText, Library, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-vue-next'
+const { returnTo = '/app' } = defineProps<{ returnTo?: string }>()
+
 const platformSettings = ref({ ...defaultPlatformSettings })
 onMounted(() => { void loadPlatformSettings().then(settings => { platformSettings.value = settings }).catch(() => {}) })
 
@@ -262,7 +264,7 @@ onBeforeUnmount(() => {
 <template>
   <main class="knowledge-page">
     <aside class="knowledge-sidebar">
-      <a class="knowledge-back" href="/app"><ArrowLeft :size="17" />返回对话</a>
+      <a class="knowledge-back" :href="returnTo"><ArrowLeft :size="17" />返回对话</a>
       <div class="knowledge-brand"><Library :size="21" /><strong>知识库</strong></div>
       <button class="knowledge-create" type="button" @click="openEditor()"><Plus :size="16" />新建知识库</button>
 

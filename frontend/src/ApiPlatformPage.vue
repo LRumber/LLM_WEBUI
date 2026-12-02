@@ -45,6 +45,8 @@ interface ApiDeveloperSummary {
   dailyUsage: ApiUsageDay[]
 }
 
+const { returnTo = '/app' } = defineProps<{ returnTo?: string }>()
+
 const summary = ref<ApiDeveloperSummary | null>(null)
 const keys = ref<ApiKeySummary[]>([])
 const keyName = ref('')
@@ -111,7 +113,7 @@ onMounted(load)
 <template>
   <main class="api-platform">
     <aside class="api-platform-sidebar">
-      <a class="api-platform-back" href="/app"><ArrowLeft :size="17" />返回对话</a>
+      <a class="api-platform-back" :href="returnTo"><ArrowLeft :size="17" />返回对话</a>
       <div class="api-platform-brand"><strong>SITP AI</strong><span>API 开发平台</span></div>
       <button :class="{ active: activeSection === 'usage' }" type="button" @click="activeSection = 'usage'"><BarChart3 :size="18" />用量信息</button>
       <button :class="{ active: activeSection === 'keys' }" type="button" @click="activeSection = 'keys'"><KeyRound :size="18" />API Keys</button>

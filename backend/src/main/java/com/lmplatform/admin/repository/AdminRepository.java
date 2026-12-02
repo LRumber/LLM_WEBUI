@@ -9,6 +9,8 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 /** Read-only aggregate queries backing the basic administration dashboard. */
 @Repository
@@ -67,6 +69,24 @@ public class AdminRepository {
 
     /** Lists shadow users with search, pagination, conversation usage, and API quota state. */
     public AdminUserPage users(String query, int page, int size) {
+        return users(query, page, size, "updatedAt", "desc");
+    }
+
+    public AdminUserPage users(String query, int page, int size, String sortBy, String direction) {
+        // Only these fixed SQL identifiers may be used in ORDER BY.
+        String sortColumn = switch (sortBy) {
+            case "updatedAt" -> "user_account.updated_at";
+            case "conversationCount" -> "conversation_count";
+            case "totalTokens" -> "total_tokens";
+            case "apiUsedTokens" -> "api_used_tokens";
+            case "apiRequestCount" -> "api_request_count";
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的用户排序字段");
+        };
+        String sortDirection = switch (direction) {
+            case "asc" -> "ASC";
+            case "desc" -> "DESC";
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的排序方向");
+        };
         String normalizedQuery = query == null ? "" : query.trim().toLowerCase();
         int normalizedPage = Math.max(0, page);
         int normalizedSize = Math.max(10, Math.min(size, 100));
@@ -120,9 +140,8 @@ public class AdminRepository {
                    OR LOWER(COALESCE(user_account.display_name, '')) LIKE ?
                    OR LOWER(COALESCE(user_account.user_number, '')) LIKE ?
                    OR LOWER(COALESCE(user_account.email, '')) LIKE ?)
-                ORDER BY user_account.updated_at DESC
-                LIMIT ? OFFSET ?
-                """, (rs, rowNum) -> new AdminUserSummary(
+                """ + " ORDER BY " + sortColumn + " " + sortDirection + ", user_account.id ASC LIMIT ? OFFSET ?",
+                (rs, rowNum) -> new AdminUserSummary(
                 rs.getLong("id"),
                 rs.getString("account_number"),
                 rs.getString("user_number"),

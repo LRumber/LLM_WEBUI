@@ -1,6 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { clearExpiredChatDraft, observeWorkspaceSession, readExpiredChatDraft, saveExpiredChatDraft } from './workspaceSession'
+import ReportSkillCard from './ReportSkillCard.vue'
+import ReportJobMessage from './ReportJobMessage.vue'
+import ReportCommandMessage from './ReportCommandMessage.vue'
+import ReportExperimentPicker from './ReportExperimentPicker.vue'
+import { isReportGenerationRequest, newReportRequestId, reportAgentPath, reportRequest, reportRoot, terminalReport, type ReportJob, type ReportAgent, type ReportExperiment, type ReportRetryDraft } from './reportSkill'
+import { workspaceLink, workspaceReturnTarget } from './workspaceNavigation'
+import './reportSkill.css'
+import McpStatsChart from './McpStatsChart.vue'
+import { parseMcpStats } from './mcpStats'
 import DOMPurify from 'dompurify'
 import {
   ElDropdown, ElDropdownItem, ElDropdownMenu, ElOption, ElProgress, ElSelect, ElTag,
@@ -10,16 +19,21 @@ import AdminDashboard from './AdminDashboard.vue'
 import { defaultPlatformSettings, loadPlatformSettings, uploadPolicyError } from './platformSettings'
 import ApiPlatformPage from './ApiPlatformPage.vue'
 import KnowledgeBasePage from './KnowledgeBasePage.vue'
+import WorkshopPage from './WorkshopPage.vue'
+import AgentCatalogPage from './AgentCatalogPage.vue'
 import TeamPage from './TeamPage.vue'
 import FeedbackPanel from './FeedbackPanel.vue'
 import { readChatEvents } from './chatStream'
 import { isChatAtBottom } from './chatScroll'
 import { groupConversations, type ConversationSummary } from './conversationHistory'
+import { mergeConversationTimeline } from './conversationTimeline'
 import { assessFileCompatibility } from './fileCompatibility'
 import {
   Archive,
   ArrowDown,
+  ArrowRight,
   Bot,
+  ChartNoAxesCombined,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -30,6 +44,8 @@ import {
   FileText,
   GitBranch,
   Library,
+  ListChecks,
+  LoaderCircle,
   LockKeyhole,
   LogOut,
   Menu,
@@ -45,6 +61,7 @@ import {
   ShieldCheck,
   Square,
   Terminal,
+  Thermometer,
   RotateCcw,
   Trash2,
   Users,
@@ -53,13 +70,16 @@ import {
 
 // Domain contracts mirror the JSON returned by Spring Boot and the normalized SSE protocol.
 type Role = 'user' | 'assistant'
+type McpChatActivity = { id: string; tool: string; purpose: string; phase: 'running' | 'completed' | 'failed' | 'interrupted' }
 
 /** Message rendered in the active browser conversation. */
 interface ChatMessage {
   id?: string
   role: Role
   content: string
+  createdAt?: string
   statusText?: string
+  mcpActivity?: McpChatActivity[]
   error?: boolean
   editedAt?: string | null
   versionIndex?: number | null
@@ -135,6 +155,7 @@ interface PersistedMessage {
   status: string
   inputTokens: number
   outputTokens: number
+  createdAt: string
   editedAt?: string | null
   versionIndex?: number | null
   versionCount?: number | null
@@ -220,7 +241,13 @@ const downloadCitation = async (citation: MessageCitation) => {
 const isKnowledge = computed(() => window.location.pathname.startsWith('/app/knowledge'))
 const isTeam = computed(() => window.location.pathname.startsWith('/app/team'))
 const isApiPlatform = computed(() => window.location.pathname.startsWith('/app/api-platform'))
-const isWorkspace = computed(() => window.location.pathname.startsWith('/app') && !isKnowledge.value && !isTeam.value && !isApiPlatform.value)
+const isWorkshop = computed(() => window.location.pathname.replace(/\/$/, '') === '/app/workshop')
+const isAgentCatalog = window.location.pathname.replace(/\/$/, '') === '/app/agents'
+const isReportAgent = window.location.pathname.replace(/\/$/, '') === reportAgentPath
+const reportAgentParams = new URLSearchParams(window.location.search)
+const backToWorkspace = workspaceReturnTarget(window.location.search)
+const reportAgentReady = ref(false)
+const isWorkspace = computed(() => window.location.pathname.startsWith('/app') && !isKnowledge.value && !isTeam.value && !isApiPlatform.value && !isWorkshop.value && !isAgentCatalog)
 const isUserApp = computed(() => window.location.pathname.startsWith('/app'))
 const isAdmin = computed(() => window.location.pathname.startsWith('/admin'))
 const userSessionChecked = ref(!isUserApp.value)
@@ -232,10 +259,256 @@ const platformSettings = ref({ ...defaultPlatformSettings })
 const prompt = ref('')
 const models = ref<ModelInfo[]>([])
 const selectedModel = ref('deepseek-chat')
+const reportAgentModels = ref({ languageModel: '', visionModel: '' })
 const sidebarOpen = ref(false)
 const messages = ref<ChatMessage[]>([])
 const conversations = ref<ConversationSummary[]>([])
 const conversationId = ref<string | null>(null)
+const workspaceChildLink = (path: string) => {
+  const params = new URLSearchParams()
+  if (conversationId.value) params.set('conversation', conversationId.value)
+  if (isReportAgent) {
+    for (const key of ['mcp', 'version']) {
+      const value = reportAgentParams.get(key)
+      if (value) params.set(key, value)
+    }
+  }
+  return workspaceLink(path, (isReportAgent ? reportAgentPath : '/app') + (params.size ? '?' + params.toString() : ''))
+}
+const reportAgents = ref<ReportAgent[]>([])
+const reportAvailability = ref<{ id: string; title: string; state: string; missing: string[]; chatAvailable: boolean; experimentListAvailable: boolean }[]>([])
+const reportDiscoveryError = ref('')
+const reportDiscoveryBusy = ref(false)
+const reportAvailabilityText: Record<string, string> = {
+  paused: '平台已暂停该服务。',
+  unavailable: '后端暂不能连接。请核对允许连接的网段及已保存的认证设置。',
+  untested: '已登记。请在我的发布测试连接，再启用报告所需工具。',
+  missing_tools: '报告流程还缺少工作区工具。',
+  connection_error: '最近一次 MCP 请求失败，请在 MCP 工具页复测连接。',
+  timeout: '最近一次 MCP 请求超时，请在 MCP 工具页复测连接。',
+  ready: '该服务可用，请重新检查。',
+}
+const reportSkill = ref<ReportAgent | null>(null)
+const reportRetryDraft = ref<ReportRetryDraft | null>(null)
+const reportRetryError = ref('')
+const retryingReportId = ref<string | null>(null)
+const reportQuickPrompts = [
+  { label: '查看试验阶段', text: '请列出这场试验已记录的各个阶段和起止时间。', icon: ListChecks },
+  { label: '检查数据质量', text: '请检查这场试验的缺测、重复记录、质量码和测点覆盖，并列出需要核实的问题。', icon: ShieldCheck },
+  { label: '真空度统计图', text: '请分析这场试验的真空度数据，并展示统计图。', icon: ChartNoAxesCombined },
+  { label: '分析热沉数据', text: '请分析这场试验的热沉数据，给出统计结果和需要关注的问题。', icon: Thermometer },
+  { label: '生成报告预览', text: '生成报告预览', icon: FileText },
+]
+const reportCommandMessage = ref('')
+const reportDraftCommand = ref('')
+const workspaceExperiment = ref<{ serviceId: string; experiment: ReportExperiment } | null>(null)
+const workspaceExperiments = ref<ReportExperiment[]>([])
+const draftExperimentCode = ref('')
+const experimentListBusy = ref(false)
+const experimentListError = ref('')
+const selectingExperiment = ref(false)
+let selectionRequest: { source: string; code: string; id: string } | undefined
+let experimentLoadVersion = 0
+const workspaceAgent = computed(() => {
+  if (!isReportAgent) return null
+  if (workspaceExperiment.value) return reportAgents.value.find(agent => agent.id === workspaceExperiment.value?.serviceId) ?? null
+  const id = reportAgentParams.get('mcp') ?? reportAgentParams.get('skill')
+  return reportAgents.value.find(agent => agent.id === id) ?? reportAgents.value[0] ?? null
+})
+const experimentSource = computed(() => {
+  if (!isReportAgent) return undefined
+  if (workspaceAgent.value) return workspaceAgent.value.id
+  const desired = workspaceExperiment.value?.serviceId ?? reportAgentParams.get('mcp')
+  const available = reportAvailability.value.filter(service => service.experimentListAvailable)
+  return available.find(service => service.id === desired)?.id ?? available[0]?.id
+})
+const reportChatServiceId = computed(() => {
+  if (workspaceAgent.value) return workspaceAgent.value.id
+  if (workspaceExperiment.value) {
+    return workspaceExperiment.value.serviceId
+  }
+  const desired = reportAgentParams.get('mcp')
+  const available = reportAvailability.value.filter(service => service.chatAvailable)
+  return available.find(service => service.id === desired)?.id ?? available[0]?.id
+})
+const reportJobs = ref<ReportJob[]>([])
+const conversationTimeline = computed(() => mergeConversationTimeline(messages.value, reportJobs.value))
+const reportHistoryError = ref('')
+const reportPollError = ref('')
+let reportPollTimer: number | undefined
+let reportPolling = false
+const reportStorageKey = () => `lm-report-conversation:${currentUser.value?.id}`
+const experimentStorageKey = (id: string | null) => `${reportStorageKey()}:experiment:${id ?? 'new'}`
+
+function rememberedWorkspace(id: string | null): typeof workspaceExperiment.value {
+  try {
+    const stored = sessionStorage.getItem(experimentStorageKey(id))
+    return stored ? JSON.parse(stored) : null
+  } catch { return null }
+}
+
+function persistWorkspaceExperiment(id: string, source: string, code: string) {
+  return reportRequest<{ conversationId: string; serviceId: string; experiment: ReportExperiment }>(`${reportRoot}/workspace/conversations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Workshop-Action': 'select-experiment' },
+    body: JSON.stringify({ conversationId: id, serviceId: source, experimentCode: code, model: selectedModel.value }),
+  })
+}
+
+async function loadWorkspaceExperiments() {
+  const source = experimentSource.value
+  const revision = ++experimentLoadVersion
+  experimentListError.value = ''
+  experimentListBusy.value = Boolean(source)
+  if (!source) { workspaceExperiments.value = []; return }
+  try {
+    const experiments = await reportRequest<ReportExperiment[]>(`${reportRoot}/agents/${source}/experiment-choices`)
+    if (revision !== experimentLoadVersion) return
+    const savedCode = conversations.value.find(item => item.id === conversationId.value)?.reportWorkspace?.experimentCode
+    workspaceExperiments.value = savedCode ? experiments.filter(item => item.code === savedCode) : experiments
+    if (!workspaceExperiments.value.some(item => item.code === draftExperimentCode.value)) draftExperimentCode.value = ''
+  } catch (error) {
+    if (revision === experimentLoadVersion) {
+      workspaceExperiments.value = []
+      experimentListError.value = (error as Error).message
+    }
+  } finally {
+    if (revision === experimentLoadVersion) experimentListBusy.value = false
+  }
+}
+
+watch(experimentSource, () => {
+  workspaceExperiments.value = []
+  draftExperimentCode.value = ''
+  if (!workspaceExperiment.value) void loadWorkspaceExperiments()
+})
+
+async function confirmWorkspaceExperiment() {
+  const experiment = workspaceExperiments.value.find(item => item.code === draftExperimentCode.value)
+  const source = experimentSource.value
+  const origin = conversationId.value
+  if (!experiment || !source || selectingExperiment.value) return
+  if (selectionRequest?.source !== source || selectionRequest.code !== experiment.code) {
+    selectionRequest = { source, code: experiment.code, id: newReportRequestId() }
+  }
+  const attempt = selectionRequest
+  selectingExperiment.value = true
+  experimentListError.value = ''
+  try {
+    const selected = await persistWorkspaceExperiment(origin ?? attempt.id, source, experiment.code)
+    if (conversationId.value !== origin || selectionRequest !== attempt) return
+    workspaceExperiment.value = { serviceId: selected.serviceId, experiment: selected.experiment }
+    conversationId.value = selected.conversationId
+    selectionRequest = undefined
+    await loadConversations()
+    await focusComposer()
+  } catch (error) {
+    if (conversationId.value === origin && selectionRequest === attempt) experimentListError.value = (error as Error).message
+  } finally { selectingExperiment.value = false }
+}
+
+const loadReportAgents = async () => {
+  if (reportDiscoveryBusy.value) return
+  reportDiscoveryBusy.value = true
+  reportDiscoveryError.value = ''
+  try {
+    reportAgents.value = await reportRequest<ReportAgent[]>(`${reportRoot}/agents`)
+    if (isReportAgent) reportAvailability.value = workspaceAgent.value ? [] : await reportRequest(`${reportRoot}/agents/availability`)
+  } catch {
+    reportDiscoveryError.value = '暂时无法查询报告 MCP 状态，请重试。'
+  } finally { reportDiscoveryBusy.value = false }
+  if (reportSkill.value && !reportRetryDraft.value && !reportAgents.value.some(skill => skill.id === reportSkill.value?.id && skill.version === reportSkill.value?.version)) reportSkill.value = null
+}
+
+const loadReportJobs = async (id: string) => {
+  reportHistoryError.value = ''
+  try {
+    const jobs = await reportRequest<ReportJob[]>(`${reportRoot}/jobs?${new URLSearchParams({ conversationId: id })}`)
+    if (conversationId.value !== id) return
+    const merged = new Map(jobs.map(job => [job.id, job]))
+    for (const job of reportJobs.value) {
+      const loaded = merged.get(job.id)
+      if (!loaded || job.previewRevision > loaded.previewRevision
+        || (job.previewRevision === loaded.previewRevision
+          && ((terminalReport(job) && !terminalReport(loaded)) || job.progress > loaded.progress))) merged.set(job.id, job)
+    }
+    reportJobs.value = [...merged.values()]
+    if (reportJobs.value.length) sessionStorage.setItem(reportStorageKey(), id)
+    else sessionStorage.removeItem(reportStorageKey())
+  } catch {
+    if (conversationId.value === id) reportHistoryError.value = '未能加载报告任务。'
+  }
+}
+
+const pollReportJobs = async () => {
+  const id = conversationId.value
+  const pending = reportJobs.value.filter(job => !terminalReport(job) && !['PREVIEW_READY', 'NEEDS_REVIEW'].includes(job.status))
+  if (!id || !pending.length || reportPolling) return
+  reportPolling = true
+  try {
+    const results = await Promise.allSettled(pending.map(job => reportRequest<ReportJob>(`${reportRoot}/jobs/${job.id}`)))
+    if (conversationId.value !== id) return
+    const updates = new Map(results.flatMap(result => result.status === 'fulfilled' ? [[result.value.id, result.value] as const] : []))
+    reportJobs.value = reportJobs.value.map(job => updates.get(job.id) ?? job)
+    reportPollError.value = results.some(result => result.status === 'rejected') ? '暂时无法更新报告进度，系统会自动重试。' : ''
+  } finally { reportPolling = false }
+}
+
+watch(conversationId, (id) => {
+  reportSkill.value = null
+  reportRetryDraft.value = null
+  reportRetryError.value = ''
+  reportCommandMessage.value = ''
+  reportDraftCommand.value = ''
+  const url = new URL(window.location.href)
+  if (id) url.searchParams.set('conversation', id)
+  else url.searchParams.delete('conversation')
+  window.history.replaceState(window.history.state, '', url)
+  reportJobs.value = []
+  reportHistoryError.value = ''
+  reportPollError.value = ''
+  if (id) void loadReportJobs(id)
+}, { flush: 'sync' })
+
+const openReportAction = (command: string) => {
+  if (!workspaceAgent.value || isGenerating.value || !workspaceExperiment.value) return
+  reportRetryDraft.value = null
+  reportDraftCommand.value = command
+  reportSkill.value = workspaceAgent.value
+  void nextTick(() => scrollToBottom(true))
+}
+
+const reopenFailedReport = async (job: ReportJob) => {
+  if (retryingReportId.value || reportSkill.value || isGenerating.value || conversationId.value !== job.conversationId) return
+  retryingReportId.value = job.id
+  reportRetryError.value = ''
+  try {
+    const draft = await reportRequest<ReportRetryDraft>(`${reportRoot}/jobs/${job.id}/retry-draft`)
+    if (conversationId.value !== job.conversationId || reportSkill.value || isGenerating.value) return
+    reportRetryDraft.value = draft
+    reportSkill.value = draft.agent
+    await scrollToBottom(true)
+  } catch (error) {
+    if (conversationId.value === job.conversationId) reportRetryError.value = (error as Error).message
+  } finally { retryingReportId.value = null }
+}
+
+const attachReportJob = (job: ReportJob, origin: string | null) => {
+  void loadConversations()
+  if (conversationId.value !== origin || !reportSkill.value) return
+  reportSkill.value = null
+  reportDraftCommand.value = ''
+  conversationId.value = job.conversationId
+  if (!reportJobs.value.some(item => item.id === job.id)) reportJobs.value.push(job)
+  sessionStorage.setItem(reportStorageKey(), job.conversationId)
+  void pollReportJobs()
+  void nextTick(() => scrollToBottom(true))
+}
+const updateReportJob = (job: ReportJob) => {
+  if (conversationId.value !== job.conversationId) return
+  reportJobs.value = reportJobs.value.map(item => item.id === job.id ? job : item)
+  void pollReportJobs()
+}
 const isGenerating = ref(false)
 const usage = ref({ prompt: 0, completion: 0, total: 0 })
 const conversationArea = ref<HTMLElement | null>(null)
@@ -272,6 +545,8 @@ const voiceDurationSeconds = ref(0)
 const thinkingEnabled = ref(false)
 const followLatest = ref(true)
 const atLatestReply = ref(true)
+let touchScrollY: number | undefined
+let upwardScrollIntent: { area: HTMLElement; top: number; height: number; expires: number } | null = null
 const expandedUserMessages = ref<Set<string>>(new Set())
 const selectionPopover = ref<{ text: string; x: number; y: number } | null>(null)
 const quotedSelection = ref<{ text: string } | null>(null)
@@ -403,6 +678,12 @@ const voiceDurationLabel = computed(() => {
 const selectedModelCapabilities = computed(() => {
   return models.value.find((model) => model.key === selectedModel.value)?.capabilities ?? []
 })
+const reportVisionModel = computed(() => isReportAgent
+  ? models.value.find(model => model.key === reportAgentModels.value.visionModel && model.capabilities.includes('vision'))
+  : undefined)
+const imageAttachment = (file: UploadedFile) => file.mediaType.startsWith('image/')
+const reportModelForImages = (hasImages: boolean) => hasImages && reportVisionModel.value
+  ? reportVisionModel.value.key : selectedModel.value
 const selectedModelContextWindow = computed(() => {
   return models.value.find((model) => model.key === selectedModel.value)?.context_window ?? null
 })
@@ -418,6 +699,7 @@ const selectedTemplateName = computed(() => {
     ?? '默认提示词'
 })
 const selectedKnowledgeBaseNames = computed(() => {
+  if (isReportAgent) return ''
   if (conversationId.value) {
     return conversations.value.find((item) => item.id === conversationId.value)?.knowledgeBaseNames ?? ''
   }
@@ -452,8 +734,13 @@ const ensureWithinModelContext = (content: string) => {
 }
 
 const conversationGroups = computed(() => {
-  return groupConversations(conversations.value, historySearch.value)
+  return groupConversations(conversations.value.filter(isConversationInWorkspace), historySearch.value)
 })
+
+function isConversationInWorkspace(conversation: ConversationSummary) {
+  const report = Boolean(conversation.reportWorkspace || rememberedWorkspace(conversation.id))
+  return report === isReportAgent
+}
 
 /** Applies a sidebar prompt choice; an empty command always means the platform default. */
 const selectPromptTemplate = (command: string | number | object) => {
@@ -539,7 +826,7 @@ const logout = async () => {
 const expireWorkspaceSession = () => {
   const user = currentUser.value
   if (!user) return
-  if (isWorkspace.value) {
+  if (isWorkspace.value && !isReportAgent) {
     saveExpiredChatDraft(window.sessionStorage, user.id, {
       text: prompt.value, conversationId: conversationId.value,
     })
@@ -547,6 +834,8 @@ const expireWorkspaceSession = () => {
   sessionExpired.value = true
   currentUser.value = null
   stopSessionObserver?.()
+  if (reportPollTimer !== undefined) window.clearInterval(reportPollTimer)
+  window.removeEventListener('focus', loadReportAgents)
   cancelVoiceInput()
 }
 
@@ -615,7 +904,14 @@ const resizeComposer = () => {
 
 const focusComposer = async () => {
   await nextTick()
-  promptInput.value?.focus()
+  promptInput.value?.focus({ preventScroll: true })
+}
+
+const fillReportQuickPrompt = async (text: string) => {
+  prompt.value = text
+  await focusComposer()
+  resizeComposer()
+  promptInput.value?.setSelectionRange(text.length, text.length)
 }
 
 const resizeMessageEditor = () => {
@@ -660,6 +956,13 @@ const loadModels = async () => {
     serviceOnline.value = response.ok
     if (!response.ok) return
     models.value = await response.json()
+    if (isReportAgent) {
+      const settings = await fetch('/api/workshop/report-agent/models').catch(() => null)
+      if (settings?.ok) reportAgentModels.value = await settings.json()
+      if (models.value.some(model => model.key === reportAgentModels.value.languageModel)) {
+        selectedModel.value = reportAgentModels.value.languageModel
+      }
+    }
     if (models.value.length && !models.value.some((model) => model.key === selectedModel.value)) {
       selectedModel.value = models.value[0].key
     }
@@ -672,8 +975,20 @@ const loadModels = async () => {
 /** Refreshes the current user's persisted conversation summaries. */
 const loadConversations = async () => {
   try {
-    const response = await fetch('/api/conversations')
-    if (response.ok) conversations.value = await response.json()
+    const scope = isReportAgent ? 'report' : 'chat'
+    const response = await fetch(`/api/conversations?workspace=${scope}`)
+    if (!response.ok) return
+    const own: ConversationSummary[] = await response.json()
+    const prefix = `${reportStorageKey()}:experiment:`
+    if (isReportAgent && Object.keys(sessionStorage).some(key => key.startsWith(prefix) && key !== experimentStorageKey(null))) {
+      const legacyResponse = await fetch('/api/conversations?workspace=chat').catch(() => null)
+      if (legacyResponse?.ok) {
+        const legacy: ConversationSummary[] = await legacyResponse.json()
+        own.push(...legacy.filter(item => rememberedWorkspace(item.id)))
+        own.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      }
+    }
+    conversations.value = own
   } catch {
     conversations.value = []
   }
@@ -810,9 +1125,11 @@ const uploadFiles = async (event: Event) => {
   try {
     platformSettings.value = await loadPlatformSettings()
     for (const file of files.slice(0, 20 - attachments.value.length)) {
-      const compatibility = assessFileCompatibility(file, selectedModelCapabilities.value)
       const policyError = uploadPolicyError(file, platformSettings.value)
       if (policyError) { window.alert(`${file.name}：${policyError}`); continue }
+      const capabilities = file.type.startsWith('image/') && reportVisionModel.value
+        ? reportVisionModel.value.capabilities : selectedModelCapabilities.value
+      const compatibility = assessFileCompatibility(file, capabilities)
       if (!compatibility.supported) {
         window.alert(`${file.name}：${compatibility.reason}`)
         continue
@@ -1008,8 +1325,24 @@ const openConversation = async (conversation: ConversationSummary, forceBottom =
     return
   }
   const persisted: PersistedMessage[] = await response.json()
+  if (isReportAgent && conversationId.value !== conversation.id) {
+    const saved = conversation.reportWorkspace
+    const legacy = rememberedWorkspace(conversation.id)
+    workspaceExperiment.value = saved?.serviceId ? {
+      serviceId: saved.serviceId,
+      experiment: { code: saved.experimentCode, name: saved.experimentName ?? '', startedAt: '', finishedAt: '' },
+    } : legacy && (!saved || saved.experimentCode === legacy.experiment.code) ? legacy : null
+    if (workspaceExperiment.value && !saved?.serviceId) {
+      void persistWorkspaceExperiment(conversation.id, workspaceExperiment.value.serviceId, workspaceExperiment.value.experiment.code)
+        .then(() => {
+          sessionStorage.removeItem(experimentStorageKey(conversation.id))
+          return loadConversations()
+        }).catch(() => { /* Browser state remains available while the MCP is offline. */ })
+    }
+  }
   conversationId.value = conversation.id
-  if (restoreModel) selectedModel.value = conversation.model
+  if (isReportAgent && !workspaceExperiment.value) void loadWorkspaceExperiments()
+  if (restoreModel && !isReportAgent) selectedModel.value = conversation.model
   selectedTemplateId.value = conversation.promptTemplateId ?? ''
   messages.value = persisted
     .filter((message): message is PersistedMessage & { role: Role } =>
@@ -1018,6 +1351,7 @@ const openConversation = async (conversation: ConversationSummary, forceBottom =
       id: message.id,
       role: message.role,
       content: message.content || '当前模型暂时不可用，请稍后重试或切换其他模型。',
+      createdAt: message.createdAt,
       error: message.status === 'failed' || message.status === 'interrupted' || !message.content,
       editedAt: message.editedAt,
       versionIndex: message.versionIndex,
@@ -1136,6 +1470,7 @@ const sendEditedMessage = async (message: ChatMessage, index: number) => {
   if (!ensureWithinModelContext(content) || isGenerating.value) return
 
   const currentConversationId = conversationId.value
+  const model = reportModelForImages(messages.value.slice(0, index + 1).some(turn => turn.attachments?.some(imageAttachment)))
   cancelMessageEdit()
   messages.value.splice(index, messages.value.length - index, {
     ...message, content, editedAt: new Date().toISOString(),
@@ -1154,7 +1489,7 @@ const sendEditedMessage = async (message: ChatMessage, index: number) => {
     const response = await fetch(`/api/conversations/${currentConversationId}/messages/${message.id}/edit-and-regenerate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content, model: selectedModel.value, thinkingEnabled: activeThinkingEnabled.value }),
+      body: JSON.stringify({ content, model, thinkingEnabled: model === selectedModel.value && activeThinkingEnabled.value }),
       signal: abortController.signal,
     })
     if (!response.ok) {
@@ -1254,7 +1589,8 @@ const regenerateMessage = async (message: ChatMessage, index: number) => {
       `/api/conversations/${conversationId.value}/messages/${message.id}/regenerate`,
       {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: selectedModel.value }), signal: abortController.signal,
+        body: JSON.stringify({ model: reportModelForImages(messages.value.slice(0, index).some(turn => turn.attachments?.some(imageAttachment))) }),
+        signal: abortController.signal,
       },
     )
     if (!response.ok) {
@@ -1288,15 +1624,35 @@ const handleConversationScroll = () => {
   const area = conversationArea.value
   if (!area) return
   atLatestReply.value = isChatAtBottom(area)
-  if (atLatestReply.value) followLatest.value = true
+  if (atLatestReply.value) {
+    followLatest.value = true
+  } else if (upwardScrollIntent?.area === area && upwardScrollIntent.height === area.scrollHeight
+    && upwardScrollIntent.expires >= performance.now() && upwardScrollIntent.top - area.scrollTop > 2) {
+    followLatest.value = false
+    upwardScrollIntent = null
+  }
 }
 
-const pauseFollowing = () => { followLatest.value = false }
+const noteUpwardScrollIntent = () => {
+  const area = conversationArea.value
+  if (area && area.scrollTop > 0) {
+    upwardScrollIntent = { area, top: area.scrollTop, height: area.scrollHeight, expires: performance.now() + 300 }
+  }
+}
 const handleConversationWheel = (event: WheelEvent) => {
-  if (event.deltaY < 0) pauseFollowing()
+  if (event.deltaY < 0) noteUpwardScrollIntent()
 }
 const handleConversationKeydown = (event: KeyboardEvent) => {
-  if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.key === ' ' && event.shiftKey)) pauseFollowing()
+  if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, button, summary, [contenteditable]')) return
+  if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.key === ' ' && event.shiftKey)) noteUpwardScrollIntent()
+}
+const handleConversationTouchStart = (event: TouchEvent) => { touchScrollY = event.touches[0]?.clientY }
+const handleConversationTouchMove = (event: TouchEvent) => {
+  const y = event.touches[0]?.clientY
+  if (y !== undefined && touchScrollY !== undefined && y - touchScrollY > 8) {
+    noteUpwardScrollIntent()
+    touchScrollY = y
+  }
 }
 
 /** Keeps newest content visible only while the reader has not intentionally scrolled upward. */
@@ -1321,8 +1677,15 @@ watch([conversationArea, messageList], ([area, list], _previous, onCleanup) => {
 
 /** Restores live following after the reader explicitly asks to return to the newest output. */
 const jumpToLatest = async () => {
+  upwardScrollIntent = null
   followLatest.value = true
   await scrollToBottom(true)
+}
+
+const settleLatestReply = async () => {
+  await focusComposer()
+  await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()))
+  await scrollToBottom()
 }
 
 /** Applies one normalized SSE event to reactive message, metadata, or usage state. */
@@ -1379,10 +1742,27 @@ const consumeEventStream = async (response: Response, assistantIndex: number) =>
 /** Creates or continues a persisted conversation and consumes its streaming answer. */
 const sendPrompt = async (preset?: string) => {
   const content = (preset ?? prompt.value).trim()
-  if (!content || isGenerating.value) return
-  const contentForModel = quotedSelection.value
+  if (!content || isGenerating.value || reportSkill.value || (isReportAgent && !workspaceExperiment.value)) return
+  reportCommandMessage.value = ''
+  if (isReportAgent && isReportGenerationRequest(content)) {
+    if (workspaceAgent.value) openReportAction(content)
+    else reportCommandMessage.value = '当前试验的 Word 生成服务未就绪，请查看上方 MCP 状态。'
+    prompt.value = ''
+    await nextTick()
+    resizeComposer()
+    return
+  }
+  let contentForModel = quotedSelection.value
     ? `请基于以下引用内容回答：\n\n> ${quotedSelection.value.text.replace(/\n/g, '\n> ')}\n\n${content}`
     : content
+  if (workspaceExperiment.value) {
+    contentForModel = `当前已经选定试验编号 ${JSON.stringify(workspaceExperiment.value.experiment.code)}。请围绕这场试验回答，无需再询问试验编号。\n\n${contentForModel}`
+  }
+  if (isReportAgent && !reportChatServiceId.value) {
+    contentForModel = `当前报告工作区没有可用的报告数据服务。只回答一般性问题；不要声称已读取实际试验数据或生成 Word。\n\n${contentForModel}`
+  } else if (isReportAgent && !workspaceAgent.value) {
+    contentForModel = `可以调用已启用的工具查询和分析数据。当前 Word 生成流程尚未就绪。\n\n${contentForModel}`
+  }
   if (!ensureWithinModelContext(contentForModel)) return
   if (attachments.value.some((file) => file.status !== 'ready')) {
     window.alert('当前输入超过模型上下文限制，请缩短后再发送。')
@@ -1392,13 +1772,15 @@ const sendPrompt = async (preset?: string) => {
   const sendingUser = currentUser.value
   const sendDraft = { text: preset ?? prompt.value, conversationId: conversationId.value }
   const preserveRejectedDraft = (response: Response) => {
-    if (response.status === 401 && sessionExpired.value && sendingUser && !prompt.value.trim()) {
+    if (response.status === 401 && sessionExpired.value && sendingUser && !isReportAgent && !prompt.value.trim()) {
       saveExpiredChatDraft(window.sessionStorage, sendingUser.id, sendDraft)
     }
   }
   // Move a snapshot onto the outgoing message before clearing the composer attachment tray.
   const sentAttachments = attachments.value.map((file) => ({ ...file }))
   const attachmentIds = sentAttachments.map((file) => file.id)
+  const streamModel = reportModelForImages(sentAttachments.some(imageAttachment)
+    || messages.value.some(turn => turn.attachments?.some(imageAttachment)))
 
   const userMessage: ChatMessage = {
     role: 'user',
@@ -1423,18 +1805,64 @@ const sendPrompt = async (preset?: string) => {
   await scrollToBottom(true)
 
   try {
+    // Keep the existing attachment, custom prompt, and knowledge-base pipeline intact.
+    const canUseMcp = !attachmentIds.length && (isReportAgent
+      ? Boolean(reportChatServiceId.value)
+      : !selectedTemplateId.value && !selectedKnowledgeBaseNames.value && !thinkingEnabled.value)
+    if (canUseMcp) {
+      const mcpResponse = await fetch(`${reportRoot}/general/auto-chat/stream`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Workshop-Action': 'run-mcp-chat', Accept: 'text/event-stream, application/json' },
+        signal: abortController.signal,
+        body: JSON.stringify({ conversationId: conversationId.value, serviceId: reportChatServiceId.value, model: selectedModel.value,
+          content, modelContent: contentForModel, experimentCode: workspaceExperiment.value?.experiment.code }),
+      })
+      preserveRejectedDraft(mcpResponse)
+      if (mcpResponse.status !== 204) {
+        if (mcpResponse.ok && mcpResponse.headers.get('Content-Type')?.includes('text/event-stream')) {
+          let answered = false
+          await readChatEvents(mcpResponse, event => {
+            const assistant = messages.value[assistantIndex]
+            if (event.type === 'error') throw new Error(event.data.message)
+            if (event.type === 'tool' && assistant) {
+              const activity: McpChatActivity = event.data
+              const rows = assistant.mcpActivity ?? []
+              assistant.mcpActivity = rows.some(row => row.id === activity.id)
+                ? rows.map(row => row.id === activity.id ? activity : row)
+                : [...rows, activity]
+              void scrollToBottom()
+            }
+            if (event.type === 'answer') {
+              answered = true
+              conversationId.value = event.data.conversationId
+              if (assistant) assistant.content = event.data.content
+            }
+          })
+          if (!answered) throw new Error('MCP 对话连接中断，请重试。')
+          return
+        }
+        const result = await mcpResponse.json().catch(() => ({}))
+        if (!mcpResponse.ok) throw new Error(result.message || `MCP 对话失败（${mcpResponse.status}）`)
+        conversationId.value = result.conversationId
+        const assistant = messages.value[assistantIndex]
+        if (assistant) assistant.content = result.content
+        return
+      }
+    }
+    if (isReportAgent && reportChatServiceId.value) {
+      contentForModel = `这一轮使用普通对话，未调用试验工具。请只回答一般性问题，勿声称已读取实际试验数据或生成 Word。\n\n${contentForModel}`
+    }
     const response = await fetch('/api/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         conversationId: conversationId.value,
-        model: selectedModel.value,
+        model: streamModel,
         content,
         modelContent: contentForModel,
         templateId: isFirstMessage && selectedTemplateId.value ? selectedTemplateId.value : null,
         attachmentIds,
-        knowledgeBaseIds: isFirstMessage ? selectedKnowledgeBaseIds.value : [],
-        thinkingEnabled: activeThinkingEnabled.value,
+        knowledgeBaseIds: isFirstMessage && !isReportAgent ? selectedKnowledgeBaseIds.value : [],
+        thinkingEnabled: streamModel === selectedModel.value && activeThinkingEnabled.value,
       }),
       signal: abortController.signal,
     })
@@ -1449,6 +1877,9 @@ const sendPrompt = async (preset?: string) => {
     await consumeEventStream(response, assistantIndex)
   } catch (error) {
     const assistant = messages.value[assistantIndex]
+    for (const call of assistant.mcpActivity ?? []) {
+      if (call.phase === 'running') call.phase = 'interrupted'
+    }
     if ((error as Error).name === 'AbortError') {
       if (!assistant.content) assistant.content = '已停止生成。'
     } else {
@@ -1462,10 +1893,15 @@ const sendPrompt = async (preset?: string) => {
     await loadConversations()
     if (sessionExpired.value) return
     const current = conversations.value.find((conversation) => conversation.id === conversationId.value)
-    if (current && !messages.value[assistantIndex]?.error) await openConversation(current, followLatest.value, false)
+    const reply = messages.value[assistantIndex]
+    if (current && reply?.content !== '已停止生成。' && !reply?.error) {
+      await openConversation(current, followLatest.value, false)
+      const restored = messages.value[assistantIndex]
+      if (reply?.mcpActivity && conversationId.value === current.id && restored?.role === 'assistant'
+        && restored.content === reply.content) restored.mcpActivity = reply.mcpActivity
+    }
     if (isFirstMessage) scheduleTitleRefresh()
-    await scrollToBottom()
-    await focusComposer()
+    await settleLatestReply()
   }
 }
 
@@ -1477,6 +1913,19 @@ const stopGeneration = () => {
 
 /** Resets only browser state; existing persisted conversations remain in history. */
 const newConversation = () => {
+  reportSkill.value = null
+  reportRetryDraft.value = null
+  reportRetryError.value = ''
+  reportCommandMessage.value = ''
+  reportDraftCommand.value = ''
+  if (isReportAgent) {
+    workspaceExperiment.value = null
+    selectionRequest = undefined
+    draftExperimentCode.value = ''
+    sessionStorage.removeItem(experimentStorageKey(null))
+    if (experimentSource.value) void loadWorkspaceExperiments()
+  }
+  sessionStorage.removeItem(reportStorageKey())
   abortController?.abort()
   messages.value = []
   conversationId.value = null
@@ -1519,28 +1968,39 @@ onMounted(async () => {
   }
   if (currentUser.value) stopSessionObserver = observeWorkspaceSession(window, expireWorkspaceSession)
   if (currentUser.value && isWorkspace.value) {
-    await Promise.all([loadModels(), loadConversations(), loadPromptTemplates(), loadKnowledgeBases(), loadAnnouncement()])
+    await Promise.all([loadModels(), loadConversations(), loadPromptTemplates(),
+      isReportAgent ? Promise.resolve() : loadKnowledgeBases(), loadAnnouncement(), loadReportAgents()])
     const user = currentUser.value
     if (!user) return
-    const draft = readExpiredChatDraft(window.sessionStorage, user.id)
-    if (draft && !prompt.value && conversationId.value === null) {
-      const saved = conversations.value.find(item => item.id === draft.conversationId)
-      if (saved) await openConversation(saved)
-      if (!currentUser.value || prompt.value) return
+    const draft = isReportAgent ? undefined : readExpiredChatDraft(window.sessionStorage, user.id)
+    const restoreId = draft ? draft.conversationId : reportAgentParams.get('conversation')
+    const saved = conversations.value.find(item => item.id === restoreId && isConversationInWorkspace(item))
+    if (saved) await openConversation(saved)
+    if (!currentUser.value) return
+    if (draft && !prompt.value) {
       prompt.value = draft.text
       clearExpiredChatDraft(window.sessionStorage, user.id)
       void nextTick(resizeComposer)
     }
+    if (isReportAgent) reportAgentReady.value = true
+    reportPollTimer = window.setInterval(() => void pollReportJobs(), 2500)
+    window.addEventListener('focus', loadReportAgents)
   }
 })
-onUnmounted(() => stopSessionObserver?.())
+onUnmounted(() => {
+  stopSessionObserver?.()
+  if (reportPollTimer !== undefined) window.clearInterval(reportPollTimer)
+  window.removeEventListener('focus', loadReportAgents)
+})
 </script>
 
 <template>
   <AdminDashboard v-if="isAdmin" />
-  <KnowledgeBasePage v-else-if="isKnowledge && currentUser" />
-  <TeamPage v-else-if="isTeam && currentUser" />
-  <ApiPlatformPage v-else-if="isApiPlatform && currentUser" />
+  <KnowledgeBasePage v-else-if="isKnowledge && currentUser" :return-to="backToWorkspace" />
+  <TeamPage v-else-if="isTeam && currentUser" :return-to="backToWorkspace" />
+  <ApiPlatformPage v-else-if="isApiPlatform && currentUser" :return-to="backToWorkspace" />
+  <AgentCatalogPage v-else-if="isAgentCatalog && currentUser" :return-to="backToWorkspace" />
+  <WorkshopPage v-else-if="isWorkshop && currentUser" :return-to="backToWorkspace" />
   <!-- Authentication entry screen. -->
   <main v-else-if="!isUserApp || (userSessionChecked && !currentUser)" class="login-page">
     <section class="login-panel" aria-labelledby="login-title">
@@ -1585,11 +2045,12 @@ onUnmounted(() => stopSessionObserver?.())
       </button>
 
       <nav class="main-nav" aria-label="主导航">
-        <a class="nav-item active" href="/app"><Bot :size="18" />对话</a>
-        <a class="nav-item" href="/app/knowledge"><Library :size="18" />知识库</a>
-        <a class="nav-item" href="/app/team"><Users :size="18" />团队空间</a>
-        <a class="nav-item" href="/app/api-platform"><Terminal :size="18" />API 开发平台</a>
-        <a class="nav-item" href="#"><Archive :size="18" />智能应用</a>
+        <a class="nav-item" :class="{ active: !isReportAgent }" href="/app"><Bot :size="18" />对话</a>
+        <a class="nav-item" :href="workspaceChildLink('/app/knowledge')"><Library :size="18" />知识库</a>
+        <a class="nav-item" :href="workspaceChildLink('/app/team')"><Users :size="18" />团队空间</a>
+        <a class="nav-item" :href="workspaceChildLink('/app/api-platform')"><Terminal :size="18" />API 开发平台</a>
+        <a class="nav-item" :class="{ active: isReportAgent }" :href="workspaceChildLink('/app/agents')"><Bot :size="18" />智能体</a>
+        <a class="nav-item" :href="workspaceChildLink('/app/workshop')"><Archive :size="18" />MCP 工具</a>
         <hr class="nav-divider" />
         <FeedbackPanel />
       </nav>
@@ -1729,20 +2190,78 @@ onUnmounted(() => stopSessionObserver?.())
         </div>
       </header>
 
+      <section v-if="isReportAgent" class="report-agent-heading" aria-labelledby="report-agent-name">
+        <div>
+          <strong id="report-agent-name">试验报告助手</strong>
+          <small v-if="reportVisionModel" class="report-vision-model">图片模型 {{ reportVisionModel.display_name }}</small>
+          <p v-if="workspaceAgent">先核对报告预览，再导出 Word。可以在同一对话继续提问和分析。</p>
+          <p v-else-if="!reportAgentReady" role="status">正在加载报告助手…</p>
+          <template v-else>
+            <p role="status">{{ reportDiscoveryError || (experimentSource ? '可以选择试验。Word 生成还未就绪。' : '当前没有可读取试验列表的 MCP。') }}</p>
+            <details v-if="reportAvailability.length" open>
+              <summary>查看 MCP 未就绪原因</summary>
+              <ul class="report-mcp-diagnostics">
+                <li v-for="status in reportAvailability" :key="status.id">
+                  <strong>{{ status.title }}</strong> · {{ reportAvailabilityText[status.state] }}
+                  <small v-if="status.state === 'missing_tools'">{{ status.missing.join('、') }}</small>
+                </li>
+              </ul>
+            </details>
+            <p v-else-if="!reportDiscoveryError">当前账号下没有可用的共享条目。</p>
+            <div class="report-mcp-links">
+              <a :href="workspaceChildLink('/app/workshop')">打开 MCP 工具</a>
+              <button type="button" class="secondary-button" :disabled="reportDiscoveryBusy" @click="loadReportAgents">重新检查</button>
+            </div>
+          </template>
+        </div>
+        <a :href="workspaceChildLink('/app/agents')">返回智能体</a>
+      </section>
+
       <div
         ref="conversationArea"
         class="conversation-area"
-        :class="{ 'has-messages': messages.length }"
+        :class="{ 'has-messages': messages.length || reportSkill || reportJobs.length || reportHistoryError }"
         @scroll="handleConversationScroll"
         @wheel.passive="handleConversationWheel"
-        @touchstart.passive="pauseFollowing"
-        @pointerdown="pauseFollowing"
+        @touchstart.passive="handleConversationTouchStart"
+        @touchmove.passive="handleConversationTouchMove"
         @keydown="handleConversationKeydown"
         @mouseup="handleConversationSelection"
         @click="handleConversationClick"
       >
-        <!-- Empty-state suggestions are real prompts, not decorative cards. -->
-        <div v-if="!messages.length" class="empty-state">
+        <section v-if="isReportAgent && !workspaceExperiment"
+          class="report-welcome report-selection-card" aria-labelledby="report-welcome-title">
+          <div class="report-welcome-icon"><FileText :size="23" aria-hidden="true" /></div>
+          <div>
+            <h1 id="report-welcome-title">选择一场试验</h1>
+            <p v-if="!reportAgentReady || experimentListBusy" role="status">正在读取试验列表…</p>
+            <p v-else-if="!experimentSource">试验列表暂不可用。启用 MCP 的试验列表工具后，点击上方「重新检查」。</p>
+            <div v-else-if="experimentListError">
+              <p role="alert">{{ experimentListError }}</p>
+              <button class="report-secondary" type="button" @click="loadWorkspaceExperiments">重新加载试验</button>
+            </div>
+            <form v-else class="report-experiment-form" @submit.prevent="confirmWorkspaceExperiment">
+              <ReportExperimentPicker v-model="draftExperimentCode" :experiments="workspaceExperiments" />
+              <button class="primary-button report-experiment-start" type="submit" :disabled="!draftExperimentCode || selectingExperiment">
+                {{ selectingExperiment ? '正在保存试验…' : '开始试验对话' }}
+                <ArrowRight v-if="!selectingExperiment" :size="16" aria-hidden="true" />
+              </button>
+            </form>
+          </div>
+        </section>
+        <section v-if="isReportAgent && workspaceExperiment && !messages.length && !reportSkill && !reportJobs.length && !reportHistoryError" class="report-welcome">
+          <div class="report-welcome-icon"><FileText :size="23" aria-hidden="true" /></div>
+          <div><h1>{{ workspaceExperiment.experiment.name || workspaceExperiment.experiment.code }}</h1>
+            <p>点击常用问题填入输入框，可修改后再发送。</p>
+            <div class="report-quick-prompts" role="group" aria-label="试验常用快捷输入">
+              <button v-for="item in reportQuickPrompts" :key="item.label" type="button" @click="fillReportQuickPrompt(item.text)">
+                <component :is="item.icon" :size="15" aria-hidden="true" />
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
+        </section>
+        <div v-else-if="!isReportAgent && !messages.length && !reportSkill && !reportJobs.length && !reportHistoryError" class="empty-state">
           <div class="empty-icon"><Bot :size="24" /></div>
           <h1>有什么可以帮忙的？</h1>
           <p>{{ selectedModelName }} 已就绪</p>
@@ -1753,11 +2272,11 @@ onUnmounted(() => stopSessionObserver?.())
           </div>
         </div>
 
-        <div v-else ref="messageList" class="message-list">
+        <div v-else-if="messages.length || reportSkill || reportJobs.length || reportHistoryError" ref="messageList" class="message-list">
           <!-- Assistant Markdown is sanitized; user text is rendered as plain text. -->
+          <template v-for="{ key, message, index, job } in conversationTimeline" :key="key">
           <article
-            v-for="(message, index) in messages"
-            :key="index"
+            v-if="message"
             class="message"
             :class="[message.role, { editing: editingMessageKey === messageDisplayKey(message, index) }]"
           >
@@ -1780,7 +2299,21 @@ onUnmounted(() => stopSessionObserver?.())
                   </button>
                   <div v-if="message.reasoningExpanded" class="reasoning-content">{{ message.reasoningContent }}</div>
                 </div>
-                <div v-if="message.content && message.role === 'assistant'" class="markdown-body" v-html="renderMarkdown(message.content)"></div>
+                <ul v-if="message.mcpActivity?.length" class="mcp-chat-activity" role="log" aria-label="MCP 工具调用">
+                  <li v-for="call in message.mcpActivity" :key="call.id" :class="call.phase">
+                    <LoaderCircle v-if="call.phase === 'running'" :size="14" aria-hidden="true" class="report-activity-spinner" />
+                    <Check v-else-if="call.phase === 'completed'" :size="14" aria-hidden="true" />
+                    <X v-else :size="14" aria-hidden="true" />
+                    <details>
+                      <summary>{{ call.purpose }} <span>{{ { running: '调用中', completed: '已完成', failed: '调用失败', interrupted: '已中断' }[call.phase] }}</span></summary>
+                      <code>{{ call.tool }}</code>
+                    </details>
+                  </li>
+                </ul>
+                <div v-if="message.content && message.role === 'assistant'" class="markdown-body" v-html="renderMarkdown(parseMcpStats(message.content).text)"></div>
+                <template v-if="message.role === 'assistant'">
+                  <McpStatsChart v-for="(chart, chartIndex) in parseMcpStats(message.content).charts" :key="chartIndex" :chart="chart" />
+                </template>
                 <div v-else-if="message.content && editingMessageKey === messageDisplayKey(message, index)" class="user-message-editor">
                   <textarea
                     v-model="editingMessageContent"
@@ -1861,6 +2394,23 @@ onUnmounted(() => stopSessionObserver?.())
               </div>
             </div>
           </article>
+          <template v-else-if="job">
+            <ReportCommandMessage v-if="job.commandText" :text="job.commandText" />
+            <ReportJobMessage :job="job"
+              :retrying="retryingReportId === job.id" :retry-disabled="Boolean(retryingReportId || reportSkill || isGenerating)"
+              @retry="reopenFailedReport" @updated="updateReportJob" />
+          </template>
+          </template>
+          <p v-if="reportRetryError" class="report-error" role="alert">{{ reportRetryError }}</p>
+          <p v-if="reportPollError" class="report-error" role="status">{{ reportPollError }}</p>
+          <p v-if="reportHistoryError" class="report-error" role="status">{{ reportHistoryError }}
+            <button type="button" class="report-secondary" @click="conversationId && loadReportJobs(conversationId)">重试</button>
+          </p>
+          <ReportCommandMessage v-if="reportDraftCommand" :text="reportDraftCommand" />
+          <ReportSkillCard v-if="reportSkill" :key="reportSkill.id" :agent="reportSkill" :conversation-id="conversationId"
+            :command-text="reportDraftCommand"
+            :model="selectedModel" :experiment="reportRetryDraft ? null : workspaceExperiment?.experiment" :retry="reportRetryDraft"
+            @close="reportSkill = null; reportRetryDraft = null; reportCommandMessage = ''; reportDraftCommand = ''" @created="attachReportJob" />
         </div>
         <div
           v-if="selectionPopover"
@@ -1870,11 +2420,15 @@ onUnmounted(() => stopSessionObserver?.())
           <button type="button" @click="quoteSelectedText"><Quote :size="14" />引用提问</button>
         </div>
         <div v-if="messages.length" class="jump-to-latest-anchor">
-          <button v-if="!atLatestReply" class="jump-to-latest" type="button" @click="jumpToLatest"><ArrowDown :size="15" />回到最新回复</button>
+          <button v-if="!atLatestReply && !followLatest" class="jump-to-latest" type="button" @click="jumpToLatest"><ArrowDown :size="15" />回到最新回复</button>
         </div>
       </div>
 
-      <footer class="composer-wrap">
+      <footer v-if="!isReportAgent || workspaceExperiment" class="composer-wrap">
+        <div v-if="workspaceExperiment" class="report-experiment-context">
+          <span>当前试验 <strong>{{ workspaceExperiment.experiment.code }}{{ workspaceExperiment.experiment.name ? ' · ' + workspaceExperiment.experiment.name : '' }}</strong></span>
+          <button class="report-secondary" type="button" :disabled="isGenerating || Boolean(reportSkill)" @click="newConversation">另选试验</button>
+        </div>
         <!-- The composer owns file/voice placeholders, cancellation, and keyboard submission. -->
         <div class="composer">
           <div v-if="attachments.length" class="attachment-list">
@@ -1915,7 +2469,7 @@ onUnmounted(() => stopSessionObserver?.())
               ref="promptInput"
               v-model="prompt"
               rows="1"
-              placeholder="给智能工作台发送消息"
+              :placeholder="reportSkill ? '请在报告卡片填写信息' : workspaceExperiment ? '询问这场试验，或输入「生成报告预览」' : '给智能工作台发送消息'"
               :disabled="isGenerating"
               @focus="resizeComposer"
               @input="resizeComposer"
@@ -1926,7 +2480,7 @@ onUnmounted(() => stopSessionObserver?.())
             <div class="input-tools">
               <input ref="fileInput" class="file-input" type="file" multiple :accept="platformSettings.allowedExtensions" @change="uploadFiles" />
               <button class="icon-button" type="button" title="上传文件或图片" :disabled="uploadingFile" @click="fileInput?.click()"><Paperclip :size="19" /></button>
-              <ElDropdown trigger="click" placement="top-start" @command="selectKnowledgeBase">
+              <ElDropdown v-if="!isReportAgent" trigger="click" placement="top-start" @command="selectKnowledgeBase">
                 <button class="knowledge-button" :class="{ active: selectedKnowledgeBaseNames }" type="button" :title="selectedKnowledgeBaseNames || '选择知识库'">
                   <Library :size="16" /><span>{{ selectedKnowledgeBaseNames || '知识库' }}</span><LockKeyhole v-if="conversationId" :size="12" /><ChevronDown v-else :size="12" />
                 </button>
@@ -1955,11 +2509,12 @@ onUnmounted(() => stopSessionObserver?.())
               </ElDropdown>
               <button class="icon-button voice-button" type="button" title="语音输入" :disabled="isGenerating || transcribingVoice" @click="startVoiceInput"><Mic :size="19" /></button>
               <button v-if="isGenerating" class="send-button stop-button" type="button" title="停止生成" @click="stopGeneration"><Square :size="15" /></button>
-              <button v-else class="send-button" type="button" title="发送" :disabled="!prompt.trim() || attachments.some((file) => file.status !== 'ready')" @click="sendPrompt()"><ArrowUp :size="18" /></button>
+              <button v-else class="send-button" type="button" title="发送" :disabled="Boolean(reportSkill) || !prompt.trim() || attachments.some((file) => file.status !== 'ready')" @click="sendPrompt()"><ArrowUp :size="18" /></button>
             </div>
           </div>
         </div>
-        <p class="composer-note">{{ recordingVoice ? '点击对号完成识别，点击叉号取消本次录音' : transcribingVoice ? '正在使用内网语音模型识别...' : '内容由 AI 生成，请核实重要信息' }}</p>
+        <p v-if="reportCommandMessage" class="composer-note" role="status">{{ reportCommandMessage }}</p>
+        <p v-else class="composer-note">{{ recordingVoice ? '点击对号完成识别，点击叉号取消本次录音' : transcribingVoice ? '正在使用内网语音模型识别...' : '内容由 AI 生成，请核实重要信息' }}</p>
       </footer>
 
       <div v-if="activeAnnouncement" class="announcement-modal-backdrop" @click.self="dismissAnnouncement">

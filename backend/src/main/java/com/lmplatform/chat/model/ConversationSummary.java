@@ -14,6 +14,8 @@ public record ConversationSummary(
         String promptTemplateName,
         String knowledgeBaseNames,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        ReportWorkspace reportWorkspace
 ) {
+    public record ReportWorkspace(UUID serviceId, String experimentCode, String experimentName) {}
 }

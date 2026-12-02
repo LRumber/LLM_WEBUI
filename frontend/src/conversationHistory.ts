@@ -8,6 +8,7 @@ export interface ConversationSummary {
   promptTemplateName?: string | null
   knowledgeBaseNames?: string | null
   updatedAt: string
+  reportWorkspace?: { serviceId: string | null; experimentCode: string; experimentName: string | null } | null
 }
 
 export interface ConversationGroup {

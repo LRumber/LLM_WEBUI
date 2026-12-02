@@ -39,9 +39,11 @@ public class AdminController {
     public AdminUserPage users(
             @RequestParam(defaultValue = "") String q,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(defaultValue = "updatedAt") String sortBy,
+            @RequestParam(defaultValue = "desc") String direction
     ) {
-        return repository.users(q, Math.max(0, page), Math.max(10, Math.min(size, 100)));
+        return repository.users(q, Math.max(0, page), Math.max(10, Math.min(size, 100)), sortBy, direction);
     }
 
     @PatchMapping("/users/{userId}/administrator")

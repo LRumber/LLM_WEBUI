@@ -24,7 +24,10 @@ public class UserWebConfig implements WebMvcConfigurer {
                 "/api/prompt-templates/**",
                 "/api/knowledge-bases/**",
                 "/api/teams/**",
-                "/api/developer/**"
+                "/api/developer/**",
+                "/api/workshop",
+                "/api/workshop/**",
+                "/api/report-skill/**"
         );
     }
 }

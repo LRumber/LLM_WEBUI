@@ -14,6 +14,13 @@ import org.junit.jupiter.api.Test;
 class AdminControllerTest {
 
     @Test
+    void forwardsUserSortWhileKeepingPaginationBounds() {
+        AdminRepository repository = mock(AdminRepository.class);
+        new AdminController(repository).users("Alice", -1, 500, "apiUsedTokens", "asc");
+        verify(repository).users("Alice", 0, 100, "apiUsedTokens", "asc");
+    }
+
+    @Test
     void returnsOverviewFromRepository() {
         AdminRepository repository = mock(AdminRepository.class);
         AdminOverview overview = new AdminOverview(3, 8, 5, 1200);

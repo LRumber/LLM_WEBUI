@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workspaceLink } from './workspaceNavigation'
 import { computed, onMounted, ref } from 'vue'
 import { ArrowLeft, Library, Plus, Trash2, UserPlus, Users } from 'lucide-vue-next'
 
@@ -17,6 +18,8 @@ interface TeamMember {
   displayName: string
   role: 'owner' | 'admin' | 'member'
 }
+
+const { returnTo = '/app' } = defineProps<{ returnTo?: string }>()
 
 const teams = ref<Team[]>([])
 const selectedId = ref<string | null>(null)
@@ -161,7 +164,7 @@ const createTeamKnowledgeBase = async () => {
     body: JSON.stringify({ name, description: `${selected.value?.name || ''}团队共享资料`, icon: 'team' }),
   })
   if (!response.ok) return window.alert('团队知识库创建失败')
-  window.location.href = '/app/knowledge'
+  window.location.href = workspaceLink('/app/knowledge', returnTo)
 }
 
 onMounted(async () => {
@@ -174,7 +177,7 @@ onMounted(async () => {
 <template>
   <main class="team-page">
     <aside class="team-sidebar">
-      <a href="/app"><ArrowLeft :size="17" />返回对话</a>
+      <a :href="returnTo"><ArrowLeft :size="17" />返回对话</a>
       <div class="team-brand"><Users :size="21" /><strong>团队空间</strong></div>
       <button class="team-create-button" type="button" @click="createOpen = true"><Plus :size="16" />创建团队</button>
       <div class="team-administrator-application">

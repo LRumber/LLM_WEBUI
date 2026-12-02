@@ -13,9 +13,11 @@ import {
   Settings,
   ShieldCheck,
   Users,
+  Workflow,
   Zap,
 } from 'lucide-vue-next'
 import { ElDatePicker, ElOption, ElSelect } from 'element-plus'
+import WorkshopChatMcpAdmin from './WorkshopChatMcpAdmin.vue'
 import { adminPageMeta, resolveAdminPage } from './adminRouting'
 import { groupUsage, sumUsage, monthlyUsage } from './usageStats'
 import UsageBarChart from './UsageBarChart.vue'
@@ -203,6 +205,15 @@ const users = ref<AdminUser[]>([])
 const userSearch = ref('')
 const userPage = ref(0)
 const userPageSize = ref(20)
+type UserSortKey = 'conversationCount' | 'totalTokens' | 'apiUsedTokens' | 'apiRequestCount'
+const userSortBy = ref<UserSortKey | 'updatedAt'>('updatedAt')
+const userSortDirection = ref<'asc' | 'desc'>('desc')
+const userSortState = (key: UserSortKey) => userSortBy.value === key
+  ? (userSortDirection.value === 'asc' ? 'ascending' : 'descending') : 'none'
+const userSortIcon = (key: UserSortKey) => userSortBy.value === key
+  ? (userSortDirection.value === 'asc' ? '↑' : '↓') : '↕'
+const userSortTitle = (key: UserSortKey) => userSortBy.value === key && userSortDirection.value === 'desc'
+  ? '点击按此列正序排列' : '点击按此列倒序排列'
 const userTotal = ref(0)
 const models = ref<ModelRegistration[]>([])
 const orderedModels = computed(() => [...models.value].sort((a, b) => (a.display_order ?? 100) - (b.display_order ?? 100)))
@@ -257,6 +268,12 @@ const modelDiscoverMessage = ref('')
 const modelSettings = ref<ModelSettings>({ embeddingModel: '', rerankerModel: '', speechModel: '' })
 const modelSettingsSaving = ref(false)
 const modelSettingsMessage = ref('')
+const reportAgentModels = ref({ languageModel: '', visionModel: '' })
+const reportModelsSaving = ref(false)
+const reportModelsMessage = ref('')
+const reportModelsReady = ref(false)
+const agentChatModels = computed(() => models.value.filter(model => model.enabled && model.frontend_visible && model.capabilities.includes('chat')))
+const agentVisionModels = computed(() => agentChatModels.value.filter(model => model.capabilities.includes('vision')))
 const announcementSaving = ref(false)
 const announcementMessage = ref('')
 const announcementForm = ref({ id: '', version: '', title: '', body: '', published: true })
@@ -341,6 +358,8 @@ const loadUsers = async () => {
   const params = new URLSearchParams({
     page: String(userPage.value),
     size: String(userPageSize.value),
+    sortBy: userSortBy.value,
+    direction: userSortDirection.value,
   })
   const query = userSearch.value.trim()
   if (query) params.set('q', query)
@@ -390,6 +409,8 @@ const loadCurrentPage = async () => {
       } catch { usageModelNamesError.value = true }
     } else if (adminPage.value === 'models') {
       await loadModels()
+    } else if (adminPage.value === 'agents') {
+      await loadAgentSettings()
     } else if (adminPage.value === 'api') {
       apiManagementError.value = ''
       const [overviewResponse, modelsResponse, keysResponse] = await Promise.all([
@@ -433,6 +454,48 @@ const loadModels = async () => {
     if (settingsResponse.ok) modelSettings.value = await settingsResponse.json()
   } catch {
     models.value = []
+  }
+}
+
+async function loadAgentSettings() {
+  reportModelsReady.value = false
+  reportModelsMessage.value = ''
+  try {
+    const [modelsResponse, settingsResponse] = await Promise.all([
+      fetch('/api/admin/models'),
+      fetch('/api/admin/model-settings/report-agent'),
+    ])
+    if (modelsResponse.status === 401 || settingsResponse.status === 401) {
+      currentAdmin.value = null
+      return
+    }
+    if (!settingsResponse.ok || !modelsResponse.ok) throw new Error('暂时无法读取智能体模型配置或可选模型。')
+    models.value = await modelsResponse.json()
+    reportAgentModels.value = await settingsResponse.json()
+    reportModelsReady.value = true
+  } catch (error) {
+    reportModelsMessage.value = (error as Error).message
+  }
+}
+
+async function saveReportAgentModels() {
+  if (!reportModelsReady.value || reportModelsSaving.value) return
+  reportModelsSaving.value = true
+  reportModelsMessage.value = ''
+  try {
+    const response = await fetch('/api/admin/model-settings/report-agent', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Workshop-Action': 'save-report-agent-models' },
+      body: JSON.stringify(reportAgentModels.value),
+    })
+    if (response.status === 401) { currentAdmin.value = null; return }
+    if (!response.ok) throw new Error('无法保存报告助手模型')
+    reportAgentModels.value = await response.json()
+    reportModelsMessage.value = '报告助手模型已保存。'
+  } catch (error) {
+    reportModelsMessage.value = (error as Error).message
+  } finally {
+    reportModelsSaving.value = false
   }
 }
 
@@ -798,6 +861,7 @@ const setApiModelEnabled = async (model: AdminApiModel) => {
 const searchUsers = async () => {
   userPage.value = 0
   loading.value = true
+  loadError.value = false
   try {
     await loadUsers()
   } catch {
@@ -805,6 +869,13 @@ const searchUsers = async () => {
   } finally {
     loading.value = false
   }
+}
+
+const sortUsers = async (key: UserSortKey) => {
+  if (loading.value) return
+  userSortDirection.value = userSortBy.value === key && userSortDirection.value === 'desc' ? 'asc' : 'desc'
+  userSortBy.value = key
+  await searchUsers()
 }
 
 const changeUserPage = async (page: number) => {
@@ -960,10 +1031,12 @@ onUnmounted(() => {
         <a :class="{ active: adminPage === 'users' }" href="/admin/users"><Users :size="18" />用户管理</a>
         <a :class="{ active: adminPage === 'usage' }" href="/admin/usage"><Activity :size="18" />用量统计</a>
         <a :class="{ active: adminPage === 'models' }" href="/admin/models"><Bot :size="18" />模型管理</a>
+        <a :class="{ active: adminPage === 'agents' }" href="/admin/agents"><Workflow :size="18" />智能体管理</a>
         <a :class="{ active: adminPage === 'api' }" href="/admin/api"><Zap :size="18" />API 管理<small v-if="notificationCounts.pendingCredits" class="admin-nav-badge" :title="`${notificationCounts.pendingCredits} 条待审批额度申请`">{{ notificationCounts.pendingCredits > 99 ? '99+' : notificationCounts.pendingCredits }}</small></a>
         <a :class="{ active: adminPage === 'prompts' }" href="/admin/prompts"><MessageSquare :size="18" />提示词模板</a>
         <a :class="{ active: adminPage === 'announcements' }" href="/admin/announcements"><MessageSquare :size="18" />公告管理</a>
         <a :class="{ active: adminPage === 'feedback' }" href="/admin/feedback"><MessageSquare :size="18" />意见反馈<small v-if="notificationCounts.unreadFeedback" class="admin-nav-badge" :title="`${notificationCounts.unreadFeedback} 条未读反馈`">{{ notificationCounts.unreadFeedback > 99 ? '99+' : notificationCounts.unreadFeedback }}</small></a>
+        <a :class="{ active: adminPage === 'workshop' }" href="/admin/workshop"><Settings :size="18" />MCP 管理</a>
         <a :class="{ active: adminPage === 'settings' }" href="/admin/settings"><Settings :size="18" />系统设置</a>
       </nav>
       <div class="admin-sidebar-footer">
@@ -1053,6 +1126,33 @@ onUnmounted(() => {
           </article>
           <p v-if="!models.length" class="model-empty">AI 服务尚无模型注册或当前不可用。</p>
         </div>
+      </section>
+
+      <section v-if="adminPage === 'agents'" class="admin-panel model-panel">
+        <div class="panel-heading">
+          <div><h2>试验报告助手</h2><p>文本对话和报告使用默认模型。识别图片时可使用配套多模态模型。</p></div>
+        </div>
+        <form v-if="reportModelsReady" class="model-defaults" @submit.prevent="saveReportAgentModels">
+          <label>默认模型
+            <ElSelect v-model="reportAgentModels.languageModel" :disabled="reportModelsSaving" class="admin-select" popper-class="admin-select-dropdown">
+              <ElOption label="使用前台默认模型" value="" />
+              <ElOption v-if="reportAgentModels.languageModel && !agentChatModels.some(model => model.key === reportAgentModels.languageModel)"
+                :label="`当前配置不可用：${reportAgentModels.languageModel}`" :value="reportAgentModels.languageModel" />
+              <ElOption v-for="model in agentChatModels" :key="model.key" :label="model.display_name" :value="model.key" />
+            </ElSelect>
+          </label>
+          <label>配套多模态模型
+            <ElSelect v-model="reportAgentModels.visionModel" :disabled="reportModelsSaving" class="admin-select" popper-class="admin-select-dropdown">
+              <ElOption label="与默认模型共用" value="" />
+              <ElOption v-if="reportAgentModels.visionModel && !agentVisionModels.some(model => model.key === reportAgentModels.visionModel)"
+                :label="`当前配置不可用：${reportAgentModels.visionModel}`" :value="reportAgentModels.visionModel" />
+              <ElOption v-for="model in agentVisionModels" :key="model.key" :label="model.display_name" :value="model.key" />
+            </ElSelect>
+          </label>
+          <button type="submit" :disabled="reportModelsSaving">{{ reportModelsSaving ? '保存中…' : '保存模型配置' }}</button>
+        </form>
+        <p v-if="reportModelsMessage" role="status">{{ reportModelsMessage }}</p>
+        <button v-if="!reportModelsReady && reportModelsMessage" class="panel-action" type="button" @click="loadAgentSettings">重新加载</button>
       </section>
 
       <section v-if="adminPage === 'api'" class="admin-panel api-admin-panel">
@@ -1321,7 +1421,7 @@ onUnmounted(() => {
         </form>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>用户</th><th>工号</th><th>状态</th><th>后台权限</th><th>团队权限</th><th>会话数</th><th>对话 Token</th><th>API 可用额度</th><th>API 累计已用</th><th>API 请求</th><th>Key 数</th><th>最近登录</th><th>操作</th></tr></thead>
+            <thead><tr><th>用户</th><th>工号</th><th>状态</th><th>后台权限</th><th>团队权限</th><th :aria-sort="userSortState('conversationCount')"><button class="user-sort-button" :class="{ active: userSortBy === 'conversationCount' }" type="button" :disabled="loading" :title="userSortTitle('conversationCount')" @click="sortUsers('conversationCount')">会话数<span aria-hidden="true">{{ userSortIcon('conversationCount') }}</span></button></th><th :aria-sort="userSortState('totalTokens')"><button class="user-sort-button" :class="{ active: userSortBy === 'totalTokens' }" type="button" :disabled="loading" :title="userSortTitle('totalTokens')" @click="sortUsers('totalTokens')">对话 Token<span aria-hidden="true">{{ userSortIcon('totalTokens') }}</span></button></th><th>API 可用额度</th><th :aria-sort="userSortState('apiUsedTokens')"><button class="user-sort-button" :class="{ active: userSortBy === 'apiUsedTokens' }" type="button" :disabled="loading" :title="userSortTitle('apiUsedTokens')" @click="sortUsers('apiUsedTokens')">API 累计已用<span aria-hidden="true">{{ userSortIcon('apiUsedTokens') }}</span></button></th><th :aria-sort="userSortState('apiRequestCount')"><button class="user-sort-button" :class="{ active: userSortBy === 'apiRequestCount' }" type="button" :disabled="loading" :title="userSortTitle('apiRequestCount')" @click="sortUsers('apiRequestCount')">API 请求<span aria-hidden="true">{{ userSortIcon('apiRequestCount') }}</span></button></th><th>Key 数</th><th>最近登录</th><th>操作</th></tr></thead>
             <tbody>
               <tr v-for="user in users" :key="user.id">
                 <td><div class="table-user"><span>{{ user.displayName.slice(0, 1) }}</span><strong>{{ user.displayName }}</strong></div></td>
@@ -1381,12 +1481,18 @@ onUnmounted(() => {
         </form>
       </div>
 
+      <section v-if="adminPage === 'workshop'" class="admin-panel"><WorkshopChatMcpAdmin /></section>
       <RuntimePolicyPanel v-if="adminPage === 'settings'" />
     </section>
   </main>
 </template>
 
 <style scoped>
+.user-sort-button { display: inline-flex; align-items: center; gap: 5px; padding: 0; color: inherit; font: inherit; background: transparent; border: 0; cursor: pointer; }
+.user-sort-button span { color: #9aa5a0; }
+.user-sort-button.active, .user-sort-button.active span { color: #176f55; font-weight: 600; }
+.user-sort-button:hover:not(:disabled) { color: #176f55; }
+.user-sort-button:disabled { cursor: wait; }
 .usage-visual-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin: 30px 0 20px; }
 .usage-visual-heading h2 { margin: 0; color: #172b49; font-size: 22px; }
 .usage-visual-heading p, .usage-chart-note { color: #64758b; font-size: 12px; line-height: 1.7; }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { clearExpiredChatDraft, observeWorkspaceSession, readExpiredChatDraft, saveExpiredChatDraft } from './workspaceSession'
 import DOMPurify from 'dompurify'
 import {
   ElDropdown, ElDropdownItem, ElDropdownMenu, ElOption, ElProgress, ElSelect, ElTag,
@@ -224,6 +225,8 @@ const isUserApp = computed(() => window.location.pathname.startsWith('/app'))
 const isAdmin = computed(() => window.location.pathname.startsWith('/admin'))
 const userSessionChecked = ref(!isUserApp.value)
 const currentUser = ref<CurrentUser | null>(null)
+const sessionExpired = ref(false)
+let stopSessionObserver: (() => void) | undefined
 const authOptions = ref<AuthOptions>({ devLoginEnabled: false })
 const platformSettings = ref({ ...defaultPlatformSettings })
 const prompt = ref('')
@@ -531,6 +534,20 @@ const logout = async () => {
       window.location.replace(LOCAL_LOGIN_URL)
     }, 900)
   }
+}
+
+const expireWorkspaceSession = () => {
+  const user = currentUser.value
+  if (!user) return
+  if (isWorkspace.value) {
+    saveExpiredChatDraft(window.sessionStorage, user.id, {
+      text: prompt.value, conversationId: conversationId.value,
+    })
+  }
+  sessionExpired.value = true
+  currentUser.value = null
+  stopSessionObserver?.()
+  cancelVoiceInput()
 }
 
 /** Converts model Markdown to sanitized HTML safe for v-html rendering. */
@@ -986,6 +1003,7 @@ const openConversation = async (conversation: ConversationSummary, forceBottom =
   const previousScrollTop = conversationArea.value?.scrollTop ?? 0
   const response = await fetch(`/api/conversations/${conversation.id}/messages`)
   if (!response.ok) {
+    if (sessionExpired.value) return
     window.alert(`加载历史对话失败（${response.status}），请刷新后重试。`)
     return
   }
@@ -1371,6 +1389,13 @@ const sendPrompt = async (preset?: string) => {
     return
   }
   const isFirstMessage = conversationId.value === null
+  const sendingUser = currentUser.value
+  const sendDraft = { text: preset ?? prompt.value, conversationId: conversationId.value }
+  const preserveRejectedDraft = (response: Response) => {
+    if (response.status === 401 && sessionExpired.value && sendingUser && !prompt.value.trim()) {
+      saveExpiredChatDraft(window.sessionStorage, sendingUser.id, sendDraft)
+    }
+  }
   // Move a snapshot onto the outgoing message before clearing the composer attachment tray.
   const sentAttachments = attachments.value.map((file) => ({ ...file }))
   const attachmentIds = sentAttachments.map((file) => file.id)
@@ -1413,6 +1438,7 @@ const sendPrompt = async (preset?: string) => {
       }),
       signal: abortController.signal,
     })
+    preserveRejectedDraft(response)
     if (!response.ok) {
       const errorBody = await response.json().catch(() => null)
       const detail = Array.isArray(errorBody?.detail)
@@ -1432,7 +1458,9 @@ const sendPrompt = async (preset?: string) => {
   } finally {
     isGenerating.value = false
     abortController = null
+    if (sessionExpired.value) return
     await loadConversations()
+    if (sessionExpired.value) return
     const current = conversations.value.find((conversation) => conversation.id === conversationId.value)
     if (current && !messages.value[assistantIndex]?.error) await openConversation(current, followLatest.value, false)
     if (isFirstMessage) scheduleTitleRefresh()
@@ -1484,15 +1512,28 @@ onMounted(async () => {
   }
   if (!isUserApp.value) return
   try {
-    const response = await fetch('/api/auth/me')
+    const response = await fetch('/api/auth/me', { cache: 'no-store' })
     if (response.ok) currentUser.value = await response.json()
   } finally {
     userSessionChecked.value = true
   }
+  if (currentUser.value) stopSessionObserver = observeWorkspaceSession(window, expireWorkspaceSession)
   if (currentUser.value && isWorkspace.value) {
     await Promise.all([loadModels(), loadConversations(), loadPromptTemplates(), loadKnowledgeBases(), loadAnnouncement()])
+    const user = currentUser.value
+    if (!user) return
+    const draft = readExpiredChatDraft(window.sessionStorage, user.id)
+    if (draft && !prompt.value && conversationId.value === null) {
+      const saved = conversations.value.find(item => item.id === draft.conversationId)
+      if (saved) await openConversation(saved)
+      if (!currentUser.value || prompt.value) return
+      prompt.value = draft.text
+      clearExpiredChatDraft(window.sessionStorage, user.id)
+      void nextTick(resizeComposer)
+    }
   }
 })
+onUnmounted(() => stopSessionObserver?.())
 </script>
 
 <template>
@@ -1507,6 +1548,7 @@ onMounted(async () => {
       <p class="product-name">{{ platformSettings.platformName }}</p>
       <h1 id="login-title">统一身份认证</h1>
       <p class="login-copy">{{ platformSettings.loginDescription }}</p>
+      <p v-if="sessionExpired" class="login-copy" role="alert">登录已过期，请重新登录。</p>
       <button class="primary-button login-button" type="button" @click="login">
         <ShieldCheck :size="18" />
         统一登录

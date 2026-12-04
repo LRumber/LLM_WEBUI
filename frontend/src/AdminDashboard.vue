@@ -180,6 +180,7 @@ const usageFor = (rows: UsageTotals[], source: string): UsageTotals => source ==
   : rows.find((row) => row.source === source)
   ?? { source, requestCount: 0, inputTokens: 0, outputTokens: 0, failedRequestCount: 0 }
 const monthlyCombined = computed(() => monthlyUsage(usageReport.value?.months ?? [], usageReport.value?.month || usageMonth.value))
+const monthlyChartRows = computed(() => monthlyCombined.value.slice(-6))
 const modelUsageTotal = computed(() => sumUsage(usageReport.value?.models ?? []))
 const modelCombined = computed(() => groupUsage(usageReport.value?.models ?? [], row => row.modelKey)
   .sort((a, b) => (b.total.inputTokens + b.total.outputTokens) - (a.total.inputTokens + a.total.outputTokens)))
@@ -1055,7 +1056,7 @@ onUnmounted(() => {
 
       <div v-if="loadError" class="admin-error">暂时无法加载后台数据，请确认核心服务和数据库已启动。</div>
 
-      <RuntimeStatusPanel v-if="adminPage === 'overview'" />
+      <RuntimeStatusPanel v-if="adminPage === 'overview'" class="overview-status" />
       <div v-if="adminPage === 'overview'" class="metric-grid" aria-label="平台指标">
         <article><span class="metric-icon green"><Users :size="20" /></span><div><small>平台用户</small><strong>{{ formatNumber(overview.userCount) }}</strong></div></article>
         <article><span class="metric-icon blue"><MessageSquare :size="20" /></span><div><small>有效会话</small><strong>{{ formatNumber(overview.conversationCount) }}</strong></div></article>
@@ -1172,7 +1173,7 @@ onUnmounted(() => {
         <ApiActivityPanel mode="admin" initial-tab="management" @reviewed="loadNotifications">
         <template #management>
         <div class="api-admin-section">
-          <div class="panel-heading slim"><div><h2>开放模型</h2><p>API 中转站可调用模型独立控制，不受前台对话展示开关影响</p></div></div>
+          <div class="panel-heading"><div><h2>开放模型</h2><p>API 中转站可调用模型独立控制，不受前台对话展示开关影响</p></div></div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>模型</th><th>类型</th><th>能力</th><th>上下文</th><th>API 开放</th></tr></thead>
@@ -1191,7 +1192,7 @@ onUnmounted(() => {
         </div>
 
         <div class="api-admin-section">
-          <div class="panel-heading slim"><div><h2>API Keys</h2><p>管理员只能查看脱敏 Key，可禁用异常 Key，不能查看完整密钥</p></div></div>
+          <div class="panel-heading"><div><h2>API Keys</h2><p>管理员只能查看脱敏 Key，可禁用异常 Key，不能查看完整密钥</p></div></div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>用户</th><th>Key 名称</th><th>脱敏 Key</th><th>状态</th><th>创建时间</th><th>最近使用</th><th>操作</th></tr></thead>
@@ -1353,12 +1354,12 @@ onUnmounted(() => {
           </table>
         </div>
         <div class="usage-visual-heading">
-          <div><h2>API 调用与网页对话用量</h2><p>{{ monthlyCombined[0]?.key }} 至 {{ usageReport?.month || usageMonth }} 月度明细</p></div>
+          <div><h2>API 调用与网页对话用量</h2><p>{{ monthlyChartRows[0]?.key }} 至 {{ monthlyChartRows.at(-1)?.key }}（近 6 个月）</p></div>
           <div class="usage-legend"><span><i class="api"></i>API 调用</span><span><i class="chat"></i>网页对话</span></div>
         </div>
         <div class="usage-comparison-grid">
-          <UsageBarChart title="月度请求次数" :rows="usageChartRows(monthlyCombined, 'requests')" unit="次" :loading="loading" />
-          <UsageBarChart title="月度 Token 总量" :rows="usageChartRows(monthlyCombined, 'tokens')" unit="Token" :loading="loading" />
+          <UsageBarChart title="月度请求次数" :rows="usageChartRows(monthlyChartRows, 'requests')" unit="次" :loading="loading" />
+          <UsageBarChart title="月度 Token 总量" :rows="usageChartRows(monthlyChartRows, 'tokens')" unit="Token" :loading="loading" />
         </div>
         <div class="panel-heading usage-stat-heading"><div><h2>分模型用量</h2></div>
           <ElSelect v-model="usageModelScope" :disabled="loading" aria-label="分模型统计范围" @change="loadCurrentPage">
@@ -1390,8 +1391,7 @@ onUnmounted(() => {
           <tfoot v-if="usageReport?.models.length"><tr class="usage-total-row"><td colspan="2">合计（当前范围）</td><td>{{ formatNumber(modelUsageTotal.requestCount) }}</td><td>{{ formatNumber(modelUsageTotal.failedRequestCount) }}</td><td>{{ formatNumber(modelUsageTotal.inputTokens) }}</td><td>{{ formatNumber(modelUsageTotal.outputTokens) }}</td><td>{{ formatNumber(modelUsageTotal.inputTokens + modelUsageTotal.outputTokens) }}</td></tr></tfoot>
         </table></div>
         </details>
-        <div class="usage-stat-heading"></div>
-        <div class="panel-heading"><div><h2>近 7 天用量</h2><p>每日一行，展示对话、API 及合计用量</p></div></div>
+        <div class="panel-heading usage-stat-heading"><div><h2>近 7 天用量</h2><p>每日一行，展示对话、API 及合计用量</p></div></div>
         <div class="table-wrap"><table>
           <thead><tr><th>日期</th><th>对话请求</th><th>API 请求</th><th>请求合计</th><th>对话 Token</th><th>API Token</th><th>合计输入 Token</th><th>合计输出 Token</th><th>Token 合计</th></tr></thead>
           <tbody><tr v-for="row in dailyCombined" :key="row.key">
@@ -1493,7 +1493,12 @@ onUnmounted(() => {
 .user-sort-button.active, .user-sort-button.active span { color: #176f55; font-weight: 600; }
 .user-sort-button:hover:not(:disabled) { color: #176f55; }
 .user-sort-button:disabled { cursor: wait; }
-.usage-visual-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin: 30px 0 20px; }
+.admin-content { --admin-section-gap: clamp(24px, 3vw, 32px); }
+.overview-status { margin-bottom: var(--admin-section-gap); }
+.admin-content > .api-overview-panel, .admin-content > .user-panel { margin-top: var(--admin-section-gap); }
+.api-admin-section { margin-top: var(--admin-section-gap); padding-top: 20px; border-top: 1px solid #e4e7e5; }
+.model-panel .model-grid { margin-top: var(--admin-section-gap); gap: 16px; }
+.usage-visual-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin: var(--admin-section-gap) 0 20px; }
 .usage-visual-heading h2 { margin: 0; color: #172b49; font-size: 22px; }
 .usage-visual-heading p, .usage-chart-note { color: #64758b; font-size: 12px; line-height: 1.7; }
 .usage-legend { display: flex; flex-wrap: wrap; gap: 24px; color: #35465e; font-size: 13px; }
@@ -1502,10 +1507,12 @@ onUnmounted(() => {
 .usage-legend .api { background: #245db8; }.usage-legend .chat { background: #008773; }
 .usage-comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
 .usage-details { margin-top: 20px; }.usage-details summary { cursor: pointer; color: #386650; font-size: 13px; }
+.usage-details .table-wrap + .table-wrap { margin-top: var(--admin-section-gap); }
+.usage-stat-heading + .usage-comparison-grid, .usage-name-error + .usage-comparison-grid { margin-top: 16px; }
 .usage-name-error { color: #98652f; font-size: 12px; }
 @media (max-width: 1100px) { .usage-comparison-grid { grid-template-columns: 1fr; } }
 .usage-total-row { font-weight: 600; background: #f2f6f4; }
-.usage-stat-heading { margin-top: 28px; }
+.usage-stat-heading { margin-top: var(--admin-section-gap); }
 .usage-filters { flex-wrap: wrap; gap: 14px; }
 .usage-stat-heading > .el-select { width: 160px; }
 .quota-history-row { display: grid; gap: 5px; padding: 12px 0; border-bottom: 1px solid #e4e8e6; overflow-wrap: anywhere; }

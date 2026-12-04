@@ -257,7 +257,8 @@ onMounted(refresh)
           <p v-if="teamError" role="alert">{{ teamError }}</p>
           <p v-else-if="!teams.length">你当前没有可选团队。</p>
           <label v-for="team in teams" :key="team.id">
-            <input v-model="form.teamIds" type="checkbox" :value="team.id" />{{ team.name }}
+            <input v-model="form.teamIds" type="checkbox" :value="team.id" />
+            <span>{{ team.name }}</span>
           </label>
         </div>
         <label>认证方式
@@ -357,7 +358,6 @@ onMounted(refresh)
 .publish-form { display: grid; gap: 14px; margin-bottom: 22px; }
 .publish-form fieldset { display: grid; gap: 14px; margin: 0; border: 0; padding: 0; min-width: 0; }
 .form-actions { display: flex; gap: 8px; }
-.team-options label { display: flex; align-items: center; }
 .tool-settings { display: grid; gap: 9px; margin-block: 14px; }
 .tool-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .tool-settings > div { padding: 12px 14px; border: 1px solid var(--workshop-line); border-radius: 10px; background: #fbfdfc; }
@@ -367,7 +367,11 @@ onMounted(refresh)
 .publish-form label { display: grid; gap: 6px; }
 .publish-form button { justify-self: start; }
 .field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
-.publish-form input, .publish-form select, .publish-form textarea, .search input { font: inherit; border: 1px solid var(--workshop-line); border-radius: 9px; padding: 9px 12px; min-width: 0; color: var(--workshop-ink); background: #fbfdfc; }
+.publish-form input:not([type="checkbox"]), .publish-form select, .publish-form textarea, .search input { font: inherit; border: 1px solid var(--workshop-line); border-radius: 9px; padding: 9px 12px; min-width: 0; color: var(--workshop-ink); background: #fbfdfc; }
+.team-options { display: grid; gap: 8px; justify-items: start; }
+.publish-form .team-options label { display: flex; align-items: center; gap: 8px; max-width: 100%; cursor: pointer; }
+.team-options input { flex: none; margin: 0; }
+.team-options span { overflow-wrap: anywhere; }
 .workshop-toolbar { margin: 18px 0; }
 .filters { display: flex; flex-wrap: wrap; gap: 3px; padding: 4px; border: 1px solid var(--workshop-line); border-radius: 11px; background: #eaf1ee; }
 .filters button { border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 8px 12px; cursor: pointer; color: var(--workshop-muted); }

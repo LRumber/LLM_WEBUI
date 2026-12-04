@@ -62,7 +62,7 @@ onMounted(load)
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
-    <h2>服务运行情况</h2>
+    <h2 class="service-status-heading">服务运行情况</h2>
     <button type="button" :disabled="busy" @click="load">刷新状态</button>
     <p v-if="!services.length">暂无已登记的 MCP。</p>
     <article v-for="service in services" :key="service.id">
@@ -84,6 +84,7 @@ onMounted(load)
 
 <style scoped>
 .chat-mcp-admin { margin-top: 24px; }
+.service-status-heading { margin-top: var(--admin-section-gap, 28px); padding-top: 20px; border-top: 1px solid #dce6e4; }
 .chat-mcp-admin article { margin-block: 10px; padding: 16px 18px; border: 1px solid #dce6e4; border-radius: 13px; background: #fafdfb; }
 .chat-mcp-admin small, .chat-mcp-admin label, .chat-mcp-admin textarea { display: block; margin: 6px 0; overflow-wrap: anywhere; }
 .chat-mcp-admin p, .chat-mcp-admin small { color: #50645e; }

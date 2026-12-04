@@ -48,8 +48,10 @@ onMounted(() => { if (props.admin) void load() })
 </script>
 <template>
   <section v-if="admin" class="feedback-admin">
-    <h2>意见反馈</h2>
-    <ElButton :loading="busy" @click="load">刷新</ElButton>
+    <div class="feedback-heading">
+      <h2>意见反馈</h2>
+      <ElButton :loading="busy" @click="load">刷新</ElButton>
+    </div>
     <ElAlert v-if="error" :title="error" type="error" :closable="false" />
     <ElTable :data="items" empty-text="暂无意见反馈">
       <ElTableColumn prop="displayName" label="姓名" width="120" />
@@ -75,5 +77,7 @@ onMounted(() => { if (props.admin) void load() })
 .feedback-entry { width: 100%; cursor: pointer; background: transparent; border: 0; text-align: left; font-family: inherit; font-size: 13px; }
 .feedback-actions { display: flex; justify-content: flex-end; margin-top: 20px; }
 .feedback-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.feedback-admin { min-width: 0; overflow-x: auto; }
+.feedback-admin { display: grid; gap: 16px; min-width: 0; overflow-x: auto; }
+.feedback-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.feedback-heading h2 { margin: 0; font-size: 16px; }
 </style>
